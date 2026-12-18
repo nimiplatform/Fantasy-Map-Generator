@@ -2,7 +2,7 @@ import type { EntityRef } from "@/model/map-entities";
 import { MapEntities } from "@/model/map-entities";
 import { Notes } from "@/model/story/notes";
 import { buildGroundedLorePrompt, LORE_SLOT_ID, type LorePresetId, streamLoreTurn } from "@/nimi/lore-client";
-import { onNimiSessionCleared } from "@/nimi/runtime";
+import { onNimiSessionCleared, registerActiveNimiOperation } from "@/nimi/runtime";
 import { Dialog } from "@/ui/dialog/dialog";
 import { toast } from "@/ui/toasts";
 import { t } from "@/utils/i18n";
@@ -214,8 +214,9 @@ async function toggleGenerate(button: HTMLButtonElement): Promise<void> {
 
   const originalLabel = button.textContent || t("Generate");
   button.textContent = t("Stop");
-  resultArea.value = "";
-  statusEl.textContent = t("Connecting to Nimi Runtime…");
+  statusEl.textContent = t("Generating…");
+  let clearedPrevious = false;
+  const unregisterOp = registerActiveNimiOperation(() => controller.abort());
 
   try {
     const outcome = await streamLoreTurn({
@@ -225,6 +226,10 @@ async function toggleGenerate(button: HTMLButtonElement): Promise<void> {
       signal: controller.signal,
       onDelta: delta => {
         if (!findEl("aiGeneratorResult")) return;
+        if (!clearedPrevious) {
+          resultArea.value = "";
+          clearedPrevious = true;
+        }
         if (statusEl.textContent !== t("Streaming lore…")) {
           statusEl.textContent = t("Streaming lore…");
         }
@@ -237,7 +242,7 @@ async function toggleGenerate(button: HTMLButtonElement): Promise<void> {
 
     if (!outcome.ok) {
       if ("blocked" in outcome) {
-        statusEl.textContent = t("Connect Nimi PC and select a model in Nimi Center to generate lore.");
+        statusEl.textContent = "";
         return;
       }
       statusEl.textContent = outcome.partialText
@@ -253,6 +258,7 @@ async function toggleGenerate(button: HTMLButtonElement): Promise<void> {
     statusEl.textContent = message;
     toast(message, "error");
   } finally {
+    unregisterOp();
     if (activeAbort === controller) activeAbort = null;
     if (findEl("aiGenerator")) {
       button.textContent = originalLabel;

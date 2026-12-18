@@ -5,9 +5,6 @@ import { subscribeNimiSession } from "@/nimi/runtime";
 import {
   type ArchivedWorldEntry,
   connectAndListArchivedWorlds,
-  dismissGuestDraftPrompt,
-  importBrowserDraftToNimiPc,
-  isGuestDraftPromptDismissed,
   listArchivedWorldsPassive,
   removeWorldFromNimiPc
 } from "@/nimi/world-archive";
@@ -94,22 +91,6 @@ const BROWSER_SAVES_STYLE = /* css */ `
     grid-column: 1 / -1;
     opacity: 0.7;
   }
-
-  .nimiArchiveNotice {
-    margin: 0.35em 0;
-    padding: 0.45em 0.6em;
-    border: 1px solid #00000022;
-    border-left: 3px solid var(--header);
-    background: #00000008;
-    font-size: 0.92em;
-  }
-
-  .nimiArchiveNoticeActions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.4em;
-    margin-top: 0.35em;
-  }
 `;
 
 const TEMPLATE = /* html */ `
@@ -187,7 +168,7 @@ const TEMPLATE = /* html */ `
       <button id="saveToStorageButton" data-action="saveToStorage" data-tip="${t("Save the project to browser storage only")}" data-shortcut="F6">${t("browser")}</button>
     </div>
     <p>
-      ${t("Nimi PC World Archive stores complete .map snapshots in your Nimi PC managed asset storage (supports large worlds). Browser storage stays strictly local as a guest draft.")}
+      ${t("Nimi PC stores complete .map snapshots in your Nimi PC World Archive.")}
     </p>
     <p>
       ${t("Each save creates a new file, so earlier saves stay as backups. Where your browser supports it, Shift-click machine or press Ctrl + Shift + S to overwrite the last saved file.")}
@@ -217,13 +198,12 @@ const TEMPLATE = /* html */ `
         <button
           id="nimiArchiveConnectButton"
           data-action="connectNimiPc"
-          data-tip="${t("Sign in and connect your Nimi PC to browse or load archived worlds")}"
+          data-tip="${t("Browse archived worlds saved on your Nimi PC")}"
           style="margin-left: 0.4em"
         >
-          ${t("Connect Nimi PC")}
+          ${t("Browse")}
         </button>
       </p>
-      <div id="nimiGuestImportBanner" class="nimiArchiveNotice" style="display: none"></div>
       <div id="nimiArchiveSaves"></div>
     </div>
     <p style="margin-bottom: 0.3em"><strong>${t("Saved in the browser")}</strong></p>
@@ -300,8 +280,6 @@ const ACTIONS: Record<string, (event: MouseEvent) => void> = {
   loadNimiArchive: event => Services.Load.loadFromNimiPc(browserSaveId(event)),
   downloadNimiArchive: event => Services.Load.downloadFromNimiPc(browserSaveId(event)),
   removeNimiArchive: event => removeNimiArchiveSave(browserSaveId(event)),
-  importGuestDraftToNimiPc: event => void importGuestDraft(browserSaveId(event)),
-  dismissGuestImport: () => dismissGuestBanner(),
   loadFromURL: () => loadURL(),
   loadBrowserSave: event => Services.Load.loadFromBrowser(browserSaveId(event)),
   downloadBrowserSave: event => Services.BrowserSaves.download(browserSaveId(event)),
@@ -347,7 +325,6 @@ function showExportPane(): void {
 }
 
 let unsubNimiArchive: (() => void) | null = null;
-let lastArchiveViewKey: string | null = null;
 
 async function showLoadPane(): Promise<void> {
   unsubNimiArchive?.();
@@ -363,14 +340,8 @@ async function showLoadPane(): Promise<void> {
     onClose: () => {
       unsubNimiArchive?.();
       unsubNimiArchive = null;
-      lastArchiveViewKey = null;
       ensureEl("browserSaves").replaceChildren();
       findEl("nimiArchiveSaves")?.replaceChildren();
-      const banner = findEl("nimiGuestImportBanner");
-      if (banner) {
-        banner.style.display = "none";
-        banner.replaceChildren();
-      }
     },
     persistent: true
   });
@@ -467,90 +438,42 @@ function renderNimiArchiveRows(entries: readonly ArchivedWorldEntry[]): string {
 async function renderNimiArchive(): Promise<void> {
   const container = findEl("nimiArchiveSaves");
   const connectBtn = findEl("nimiArchiveConnectButton");
-  const banner = findEl("nimiGuestImportBanner");
-  if (!container || !connectBtn || !banner) return;
+  if (!container || !connectBtn) return;
 
   try {
-    const { connected, viewKey, entries } = await listArchivedWorldsPassive();
+    const { connected, entries } = await listArchivedWorldsPassive();
     if (!Dialog.isOpen("loadMapData")) return;
-    lastArchiveViewKey = viewKey;
     connectBtn.style.display = connected ? "none" : "inline-block";
 
     if (!connected) {
-      banner.style.display = "none";
-      banner.replaceChildren();
-      container.innerHTML = /* html */ `<i>${t("Not connected to Nimi PC. Browser saves below remain local guest drafts.")}</i>`;
+      container.style.display = "none";
+      container.replaceChildren();
       return;
     }
 
+    container.style.display = "";
     container.innerHTML = renderNimiArchiveRows(entries);
-    await renderGuestImportBanner(viewKey, banner);
   } catch (error) {
     if (!Dialog.isOpen("loadMapData")) return;
-    banner.style.display = "none";
+    container.style.display = "";
     container.innerHTML = /* html */ `<i>${escapeHtml(error instanceof Error ? error.message : t("Could not read Nimi PC World Archive"))}</i>`;
   }
-}
-
-async function renderGuestImportBanner(viewKey: string | null, banner: HTMLElement): Promise<void> {
-  if (!viewKey || isGuestDraftPromptDismissed(viewKey)) {
-    banner.style.display = "none";
-    banner.replaceChildren();
-    return;
-  }
-  const localSaves = await Services.BrowserSaves.list().catch(() => []);
-  if (!localSaves.length || !Dialog.isOpen("loadMapData")) {
-    banner.style.display = "none";
-    banner.replaceChildren();
-    return;
-  }
-  const latest = localSaves[0];
-  banner.style.display = "block";
-  banner.innerHTML = /* html */ `<div>${t("Local browser guest draft found (“{{name}}”). Guest drafts are kept separate from your Nimi PC archive.", { name: escapeHtml(latest.name || t("Unnamed")) })}</div>
-    <div class="nimiArchiveNoticeActions">
-      <button type="button" data-id="${escapeHtml(latest.id)}" data-action="importGuestDraftToNimiPc">${t("Import latest browser draft to Nimi PC")}</button>
-      <button type="button" data-action="dismissGuestImport">${t("Keep local only")}</button>
-    </div>`;
 }
 
 async function connectNimiArchive(): Promise<void> {
   const container = findEl("nimiArchiveSaves");
   const connectBtn = findEl("nimiArchiveConnectButton");
-  const banner = findEl("nimiGuestImportBanner");
-  if (!container || !connectBtn || !banner) return;
+  if (!container || !connectBtn) return;
 
   try {
     const result = await connectAndListArchivedWorlds();
     if (!Dialog.isOpen("loadMapData")) return;
     if (result.status === "connection-required") return;
-    lastArchiveViewKey = result.viewKey;
     connectBtn.style.display = "none";
+    container.style.display = "";
     container.innerHTML = renderNimiArchiveRows(result.entries);
-    await renderGuestImportBanner(result.viewKey, banner);
   } catch (error) {
     toast(error instanceof Error ? error.message : t("Could not connect to Nimi PC World Archive"), "error");
-  }
-}
-
-async function importGuestDraft(browserSaveId: string): Promise<void> {
-  if (!browserSaveId) return;
-  try {
-    const result = await importBrowserDraftToNimiPc(browserSaveId);
-    if (!result || result.status === "connection-required") return;
-    dismissGuestDraftPrompt(lastArchiveViewKey);
-    toast(t("Imported browser draft “{{name}}” into Nimi PC World Archive", { name: result.entry.name }), "success");
-    if (Dialog.isOpen("loadMapData")) void renderNimiArchive();
-  } catch (error) {
-    toast(error instanceof Error ? error.message : t("Failed to import browser draft"), "error");
-  }
-}
-
-function dismissGuestBanner(): void {
-  dismissGuestDraftPrompt(lastArchiveViewKey);
-  const banner = findEl("nimiGuestImportBanner");
-  if (banner) {
-    banner.style.display = "none";
-    banner.replaceChildren();
   }
 }
 

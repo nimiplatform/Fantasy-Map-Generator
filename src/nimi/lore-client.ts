@@ -179,7 +179,10 @@ export async function completeAssistantTurnWithNimi(input: AssistantNimiCompleti
     slotId: LORE_SLOT_ID
   });
   if (!guard.ok) {
-    throw new NimiConnectionRequiredError(guard, "AI Worldbuilder Assistant");
+    if (isNimiConnectionRequiredResult(guard)) {
+      throw new NimiConnectionRequiredError(guard, "AI Worldbuilder Assistant");
+    }
+    throw new Error("AI Worldbuilder Assistant unavailable");
   }
 
   const scope = guard.scope;

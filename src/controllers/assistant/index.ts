@@ -1,5 +1,10 @@
 import { LORE_SLOT_ID } from "@/nimi/lore-client";
-import { isNimiConnectionRequiredError, isNimiRuntimeBuild, onNimiSessionCleared } from "@/nimi/runtime";
+import {
+  isNimiConnectionRequiredError,
+  isNimiRuntimeBuild,
+  onNimiSessionCleared,
+  registerActiveNimiOperation
+} from "@/nimi/runtime";
 import { Controllers } from "@/controllers";
 import { askServer } from "@/services/assistant/azgaar-server/answerer";
 import {
@@ -871,6 +876,7 @@ async function send(): Promise<void> {
     if (visible() && view === "chat") renderTranscript();
   };
   render();
+  const unregisterOp = active.tier === "nimi" ? registerActiveNimiOperation(() => request.abort()) : null;
   try {
     if (active.tier === "key" || active.tier === "nimi")
       await askProvider(active, question, onItem, request.signal, {
@@ -889,12 +895,13 @@ async function send(): Promise<void> {
       }
       input.value = question;
       fitInput(input);
-    } else if (!request.signal.aborted) {
+    } else if (!request.signal.aborted && !(error instanceof DOMException && error.name === "AbortError")) {
       const item: TranscriptItem = { kind: "notice", text: errorText(error) };
       append(active, item);
       if (chat === active) showNotice({ text: item.text, item, retry: () => resend(active, question, images, from) });
     }
   } finally {
+    unregisterOp?.();
     busy = false;
     abort = null;
     touch(active);

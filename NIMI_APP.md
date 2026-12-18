@@ -20,8 +20,8 @@ All AI routing and credentials are managed by Nimi Center on your Nimi PC. This 
 
 - **Guest mode (before connecting Nimi):** Maps, browser quick saves, and autosaves stay strictly inside your local browser IndexedDB (`BrowserSaves`) or local `.map` files you download. Nothing is synced to Nimi PC until you connect and save explicitly.
 - **Nimi PC World Archive (when connected):** Saving to **Nimi PC** stores compressed `.map.gz` snapshots in your Nimi PC Runtime managed asset storage (`storage.assets`) with integrity verification and an atomic manifest index (`fmg/v1/archive-index.json`), avoiding 256 KiB JSON size limits for large maps.
-- **Guest-draft isolation:** Browser saves are never silently merged into your Nimi PC World Archive. When connected while local browser saves exist, you can explicitly choose to import a browser draft into your Nimi PC Archive or keep it local.
-- **Sign-out, revocation, or account switch:** Active AI streams and image generation jobs are aborted immediately, generated artwork previews are revoked, and authenticated Nimi PC Archive listings are cleared from memory.
+- **Local and Nimi PC isolation:** Browser saves are never silently merged into your Nimi PC World Archive. Open any browser save or active map and use **Save -> Nimi PC** whenever you want to archive it to your Nimi PC.
+- **Disconnects, sign-out, revocation, or account switch:** Transient disconnects abort in-flight AI requests without wiping your active map, notes, or working lore. Explicit sign-out, revocation, or account switching aborts active AI operations and clears the in-memory Nimi PC Archive list cache.
 
 ## Known limitations
 

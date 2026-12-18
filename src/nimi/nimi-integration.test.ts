@@ -16,6 +16,8 @@ import {
   getNimiSessionState,
   initNimiLifecycle,
   isNimiConnectionRequiredError,
+  isNimiSlotConfigured,
+  isNimiSlotReady,
   NIMI_CONNECTION_REQUIRED_REASON_CODE,
   resetNimiLifecycleForTests,
   setRequireRuntimeOverride
@@ -31,7 +33,10 @@ import {
   saveWorldToNimiPc
 } from "./world-archive";
 
-function makeMockShell(initialScope: NimiAppScope | null = null): NimiShellElement & EventTarget {
+function makeMockShell(
+  initialScope: NimiAppScope | null = null,
+  slotStates?: Record<string, { modelName: string; source: string; posture: string; ready?: boolean }>
+): NimiShellElement & EventTarget {
   const target = new EventTarget();
   const shell = Object.assign(target, {
     scope: initialScope,
@@ -41,12 +46,26 @@ function makeMockShell(initialScope: NimiAppScope | null = null): NimiShellEleme
         : { status: "signed-out", user: null },
       pendingRevocation: false
     },
-    getSlotState: vi.fn((slotId: string) => ({
-      slotId,
-      modelName: slotId === "lore" ? "test-lore-model" : "test-art-model",
-      source: "account-default",
-      posture: "ready"
-    })),
+    getSlotState: vi.fn((slotId: string) => {
+      const custom = slotStates?.[slotId];
+      if (custom) {
+        return {
+          slotId,
+          capabilityContract: slotId === "lore" ? "text.generate" : "image.generate",
+          label: slotId,
+          ...custom
+        };
+      }
+      return {
+        slotId,
+        capabilityContract: slotId === "lore" ? "text.generate" : "image.generate",
+        label: slotId,
+        modelName: slotId === "lore" ? "test-lore-model" : "test-art-model",
+        source: "cloud",
+        posture: "cloud-configured",
+        ready: true
+      };
+    }),
     openCenter: vi.fn(),
     requireRuntime: vi.fn()
   });
@@ -91,7 +110,7 @@ function createInMemoryAssets() {
   const assets = {
     stat: vi.fn(async (relativePath: string) => {
       const entry = store.get(relativePath);
-      if (!entry) throw Object.assign(new Error("NOT_FOUND"), { status: 404, code: "NOT_FOUND" });
+      if (!entry) throw Object.assign(new Error("NOT_FOUND"), { status: 404, code: "APP_STORAGE_ENTRY_NOT_FOUND" });
       return entry.record;
     }),
     list: vi.fn(async ({ prefix }: { prefix: string }) => ({
@@ -112,10 +131,16 @@ function createInMemoryAssets() {
         const existing = store.get(input.relativePath);
         if (input.expectedSha256 !== undefined) {
           if (!existing || existing.record.sha256 !== input.expectedSha256) {
-            throw Object.assign(new Error("Precondition failed: sha256 mismatch"), { status: 412, code: "CONFLICT" });
+            throw Object.assign(new Error("Precondition failed: sha256 mismatch"), {
+              status: 412,
+              reasonCode: "APP_STORAGE_PRECONDITION_FAILED"
+            });
           }
         } else if (input.overwrite === false && existing) {
-          throw Object.assign(new Error("Already exists"), { status: 409, code: "ALREADY_EXISTS" });
+          throw Object.assign(new Error("Already exists"), {
+            status: 409,
+            reasonCode: "APP_STORAGE_ENTRY_ALREADY_EXISTS"
+          });
         }
 
         const bytes = await collectBytes(input.body);
@@ -141,7 +166,7 @@ function createInMemoryAssets() {
     ),
     read: vi.fn(async ({ relativePath }: { relativePath: string }) => {
       const entry = store.get(relativePath);
-      if (!entry) throw Object.assign(new Error("NOT_FOUND"), { status: 404, code: "NOT_FOUND" });
+      if (!entry) throw Object.assign(new Error("not-found"), { code: "not-found" });
       const data = entry.bytes;
       return {
         asset: entry.record,
@@ -224,6 +249,43 @@ describe("Nimi guest-preview passive startup", () => {
     const passive = await listArchivedWorldsPassive();
     expect(passive).toEqual({ connected: false, viewKey: null, entries: [] });
     expect(requireSpy).not.toHaveBeenCalled();
+    expect(document.getElementById("nimiGuestImportBanner")).toBeNull();
+  });
+
+  it("uses isNimiSlotReady to evaluate configured vs unconfigured slot readiness", () => {
+    const shell = makeMockShell(null, {
+      lore: { modelName: "llama-3", source: "local", posture: "local-configured", ready: true },
+      art: { modelName: "", source: "unset", posture: "unconfigured", ready: false }
+    });
+    attachNimiShell(shell);
+
+    const state = getNimiSessionState();
+    expect(state.slotModels.lore?.ready).toBe(true);
+    expect(state.slotModels.art?.ready).toBe(false);
+    expect(isNimiSlotConfigured("lore")).toBe(true);
+    expect(isNimiSlotConfigured("art")).toBe(false);
+    expect(
+      isNimiSlotReady({
+        slotId: "lore",
+        capabilityContract: "text.generate",
+        label: "Lore",
+        modelName: "m",
+        source: "cloud",
+        posture: "cloud-configured",
+        ready: true
+      })
+    ).toBe(true);
+    expect(
+      isNimiSlotReady({
+        slotId: "art",
+        capabilityContract: "image.generate",
+        label: "Art",
+        modelName: "",
+        source: "unset",
+        posture: "unconfigured",
+        ready: false
+      })
+    ).toBe(false);
   });
 });
 
@@ -597,7 +659,61 @@ describe("Nimi PC World Archive (storage.assets) & account isolation", () => {
     expect(getCachedArchivedWorlds().map(w => w.name)).toEqual(["Sunken Reach"]);
   });
 
-  it("clears cached authenticated worlds on nimi:scope-change (null) and nimi:revoked", async () => {
+  it("preserves user state and private archive cache on transient nimi:scope-change while aborting in-flight AI", async () => {
+    const { assets } = createInMemoryAssets();
+    const cancelSpy = vi.fn(async () => undefined);
+    let releaseSecond!: () => void;
+    const secondWait = new Promise<void>(resolve => {
+      releaseSecond = resolve;
+    });
+    const streamTurn = vi.fn(async () => ({
+      async *[Symbol.asyncIterator]() {
+        yield { type: "delta", sequence: "1", traceId: "t-transient", itemIndex: 0, text: "Working lore " };
+        await secondWait;
+        yield { type: "delta", sequence: "2", traceId: "t-transient", itemIndex: 0, text: "after drop" };
+      },
+      cancel: () => {
+        cancelSpy();
+        releaseSecond();
+        return Promise.resolve();
+      }
+    }));
+
+    const scope = makeMockScope({ viewKey: "acct-1", assets, streamTurn });
+    const shell = makeMockShell(scope);
+    attachNimiShell(shell);
+    setRequireRuntimeOverride(async () => ({ ok: true, scope }));
+
+    await saveWorldToNimiPc({
+      name: "Retained Realm",
+      seed: "77",
+      mapId: 3003,
+      version: "1.162.0",
+      viewOnly: false,
+      mapData: "1.162.0|license|2026-12-18|77|800|600|3003\r\nactive-world"
+    });
+    expect(getCachedArchivedWorlds()).toHaveLength(1);
+
+    // Trigger transient disconnect mid-stream
+    const outcome = await streamLoreTurn({
+      prompt: "Write working lore",
+      onDelta: () => {
+        shell.dispatchEvent(
+          new CustomEvent("nimi:scope-change", {
+            detail: { scope: null, viewKey: "acct-1", retained: true, reason: "transient-disconnect" }
+          })
+        );
+      }
+    });
+
+    expect(cancelSpy).toHaveBeenCalled();
+    expect(outcome).toEqual({ ok: false, cancelled: true, partialText: "Working lore " });
+    expect(getNimiSessionState().connected).toBe(false);
+    expect(getNimiSessionState().viewKey).toBe("acct-1");
+    expect(getCachedArchivedWorlds()).toHaveLength(1);
+  });
+
+  it("clears cached private PC archive list only on explicit sign-out or revocation", async () => {
     const { assets } = createInMemoryAssets();
     const scope = makeMockScope({ viewKey: "acct-1", assets });
     const shell = makeMockShell(scope);
@@ -614,9 +730,93 @@ describe("Nimi PC World Archive (storage.assets) & account isolation", () => {
     });
     expect(getCachedArchivedWorlds()).toHaveLength(1);
 
-    shell.dispatchEvent(new CustomEvent("nimi:scope-change", { detail: { scope: null } }));
+    shell.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: { scope: null, viewKey: null, retained: false, reason: "signed-out" }
+      })
+    );
     expect(getCachedArchivedWorlds()).toHaveLength(0);
     expect(getNimiSessionState().connected).toBe(false);
+    expect(getNimiSessionState().viewKey).toBeNull();
+  });
+
+  it("handles SDK isNimiStorageNotFoundError and retries once on precondition conflict", async () => {
+    const { assets, store } = createInMemoryAssets();
+    // Simulate carrier-neutral APP_STORAGE_ENTRY_NOT_FOUND when archive index does not yet exist
+    assets.read.mockImplementationOnce(async () => {
+      throw Object.assign(new Error("entry missing"), { reasonCode: "APP_STORAGE_ENTRY_NOT_FOUND" });
+    });
+    const scope = makeMockScope({ viewKey: "acct-sdk-err", assets });
+    const shell = makeMockShell(scope);
+    attachNimiShell(shell);
+    setRequireRuntimeOverride(async () => ({ ok: true, scope }));
+
+    const listed = await listArchivedWorldsPassive();
+    expect(listed).toEqual({ connected: true, viewKey: "acct-sdk-err", entries: [] });
+
+    // Save once, then inject a single APP_STORAGE_PRECONDITION_FAILED on index write to verify retry
+    const first = await saveWorldToNimiPc({
+      name: "First World",
+      seed: "1",
+      mapId: 5001,
+      version: "1.162.0",
+      viewOnly: false,
+      mapData: "1.162.0|license|2026-12-18|1|800|600|5001\r\nfirst"
+    });
+    expect(first.status).toBe("saved");
+
+    const origWrite = assets.write.getMockImplementation()!;
+    let injectedConflict = false;
+    assets.write.mockImplementation(async input => {
+      if (input.relativePath === ARCHIVE_INDEX_PATH && !injectedConflict) {
+        injectedConflict = true;
+        throw Object.assign(new Error("precondition failed"), { reasonCode: "APP_STORAGE_PRECONDITION_FAILED" });
+      }
+      return origWrite(input);
+    });
+
+    const second = await saveWorldToNimiPc({
+      name: "Second World",
+      seed: "2",
+      mapId: 5002,
+      version: "1.162.0",
+      viewOnly: false,
+      mapData: "1.162.0|license|2026-12-18|2|800|600|5002\r\nsecond"
+    });
+    expect(second.status).toBe("saved");
+    expect(injectedConflict).toBe(true);
+
+    // If an indexed asset payload is missing on disk (not-found), load returns not-found cleanly
+    if (first.status === "saved") {
+      store.delete(first.entry.assetPath);
+      const missing = await loadWorldFromNimiPc(first.entry.id);
+      expect(missing).toEqual({ status: "not-found" });
+    }
+  });
+
+  it("returns connection-required quietly for Nimi PC archive operations when disconnected", async () => {
+    setRequireRuntimeOverride(async () => ({
+      ok: false,
+      reason: "disconnected",
+      reasonCode: NIMI_CONNECTION_REQUIRED_REASON_CODE,
+      prompted: true
+    }));
+
+    const saveResult = await saveWorldToNimiPc({
+      name: "Offline World",
+      seed: "5",
+      mapId: 6001,
+      version: "1.162.0",
+      viewOnly: false,
+      mapData: "1.162.0|license|2026-12-18|5|800|600|6001\r\noffline"
+    });
+    expect(saveResult).toEqual({ status: "connection-required", reason: "disconnected" });
+
+    const loadResult = await loadWorldFromNimiPc("w-6001");
+    expect(loadResult).toEqual({ status: "connection-required", reason: "disconnected" });
+
+    const removeResult = await removeWorldFromNimiPc("w-6001");
+    expect(removeResult).toEqual({ status: "connection-required", reason: "disconnected" });
   });
 
   it("fails closed if archived asset payload sha256 mismatches manifest", async () => {
@@ -651,11 +851,35 @@ describe("Nimi AI dialog surfaces", () => {
     AiGenerator.cancelGeneration();
   });
 
-  it("AiArtStudio mounts <nimi-model-pill slot-id='art'> with map-grounded prompt", () => {
+  it("AiArtStudio mounts <nimi-model-pill slot-id='art'> with clean placeholder and map-grounded prompt", () => {
     AiArtStudio.open(undefined, "scene");
     expect(document.querySelector('nimi-model-pill[slot-id="art"]')).not.toBeNull();
     const prompt = document.getElementById("aiArtPrompt") as HTMLTextAreaElement;
     expect(prompt.value.length).toBeGreaterThan(20);
+    const placeholder = document.getElementById("aiArtPlaceholder")?.textContent ?? "";
+    expect(placeholder).not.toMatch(/optional slot|nimi center/i);
     AiArtStudio.cancelGeneration();
+  });
+
+  it("AiGenerator returns quietly on connection-required while preserving existing lore text", async () => {
+    setRequireRuntimeOverride(async () => ({
+      ok: false,
+      reason: "disconnected",
+      reasonCode: NIMI_CONNECTION_REQUIRED_REASON_CODE,
+      prompted: true,
+      slotId: "lore"
+    }));
+    AiGenerator.open("Describe Velguard");
+    const resultArea = document.getElementById("aiGeneratorResult") as HTMLTextAreaElement;
+    resultArea.value = "Existing working lore";
+
+    const genBtn = [...document.querySelectorAll("button")].find(b => b.textContent === "Generate");
+    expect(genBtn).toBeDefined();
+    genBtn?.click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    expect(resultArea.value).toBe("Existing working lore");
+    expect(document.getElementById("aiGeneratorStatus")?.textContent).toBe("");
+    AiGenerator.cancelGeneration();
   });
 });

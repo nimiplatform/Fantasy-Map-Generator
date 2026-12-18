@@ -4,7 +4,7 @@ import type {
   NimiLocalAppScenarioJob
 } from "@nimiplatform/sdk/app";
 import type { EntityRef } from "@/model/map-entities";
-import { describeEntityForPrompt, buildLiveMapSummary } from "./lore-client";
+import { buildLiveMapSummary, describeEntityForPrompt } from "./lore-client";
 import {
   guardNimiRuntime,
   isNimiConnectionRequiredResult,

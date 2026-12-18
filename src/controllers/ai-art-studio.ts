@@ -7,7 +7,7 @@ import {
   buildArtworkPrompt,
   generateMapArtwork
 } from "@/nimi/art-client";
-import { onNimiSessionCleared } from "@/nimi/runtime";
+import { onNimiSessionCleared, registerActiveNimiOperation } from "@/nimi/runtime";
 import { Dialog } from "@/ui/dialog/dialog";
 import { toast } from "@/ui/toasts";
 import { downloadFile } from "@/utils/file-utils";
@@ -24,8 +24,6 @@ let lastGeneratedFilename = "fantasy-map-art.png";
 
 onNimiSessionCleared(() => {
   cancelGeneration();
-  revokePreview();
-  if (findEl(dialogId)) updatePreviewUi();
 });
 
 function cancelGeneration(): void {
@@ -149,7 +147,7 @@ function renderDialog(initialMode: ArtMode): void {
       </div>
       <div id="aiArtPreviewBox">
         <img id="aiArtPreviewImage" alt="${t("Generated fantasy map artwork")}" />
-        <span id="aiArtPlaceholder">${t("Generated scene or emblem artwork will appear here. Optional slot: configure an image model in Nimi Center to generate.")}</span>
+        <span id="aiArtPlaceholder">${t("Generated scene or emblem artwork will appear here.")}</span>
       </div>
       <textarea id="aiArtPrompt" rows="5" placeholder="${t("Describe the scene, city, or emblem to illustrate")}"></textarea>
       <div id="aiArtStatus" role="status"></div>
@@ -205,7 +203,8 @@ async function toggleGenerate(button: HTMLButtonElement): Promise<void> {
 
   const originalLabel = button.textContent || t("Generate Artwork");
   button.textContent = t("Cancel");
-  statusEl.textContent = t("Submitting artwork job to Nimi Runtime…");
+  statusEl.textContent = t("Generating artwork…");
+  const unregisterOp = registerActiveNimiOperation(() => controller.abort());
 
   try {
     const result = await generateMapArtwork({
@@ -223,7 +222,7 @@ async function toggleGenerate(button: HTMLButtonElement): Promise<void> {
 
     if (!result.ok) {
       if ("blocked" in result && result.blocked) {
-        statusEl.textContent = t("Connect Nimi PC and select an image model for the “art” slot in Nimi Center.");
+        statusEl.textContent = "";
         return;
       }
       statusEl.textContent = t("Artwork generation cancelled.");
@@ -250,6 +249,7 @@ async function toggleGenerate(button: HTMLButtonElement): Promise<void> {
     statusEl.textContent = message;
     toast(message, "error");
   } finally {
+    unregisterOp();
     if (activeAbort === controller) activeAbort = null;
     if (findEl(dialogId)) {
       button.textContent = originalLabel;
