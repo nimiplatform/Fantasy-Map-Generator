@@ -12,6 +12,7 @@ import { mapHistory, registerMap } from "@/model/map-history";
 import { Options } from "@/model/options/options-model";
 import { NameBases } from "@/model/society/names/name-bases";
 import { Hatches } from "@/renderers/hatches";
+import { initNimiLifecycle } from "@/nimi/runtime";
 import { Layers } from "@/renderers/layers";
 import { undraw } from "@/renderers/undraw";
 import { is3dView } from "@/renderers/view-mode";
@@ -40,6 +41,7 @@ import { findEl } from "@/utils/node-utils";
 /** Bring the app up */
 export async function boot(): Promise<void> {
   stashCallbackToken(); // before anything reads the URL: the OAuth fragment is not a load parameter
+  initNimiLifecycle(); // passive shell attachment only; never prompts sign-in on load
   registerServiceWorker();
   reportUncaughtErrors(VERSION);
   initShell();

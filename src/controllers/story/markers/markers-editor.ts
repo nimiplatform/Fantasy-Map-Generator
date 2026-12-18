@@ -122,6 +122,8 @@ function renderDialog(): void {
     </div>
     <div id="markerBottom">
       ${noteButton("markerNotes", t("Edit free text notes (legend)"))}
+      <button id="markerAiLore" data-tip="${t("Generate AI lore for this marker (Nimi Runtime)")}" class="icon-robot"></button>
+      <button id="markerAiArt" data-tip="${t("Generate AI scene art for this marker (Nimi Runtime)")}" class="icon-button-screenshot"></button>
       <button id="markerRadius" data-tip="${t("Show markers within a radius of this one")}" class="icon-dot-circled"></button>
       <button id="markerLock" class="icon-lock-open" data-lock-tip></button>
       <button id="markerAdd" data-tip="${t("Add additional marker of that type")}" class="icon-plus"></button>
@@ -146,6 +148,8 @@ function renderDialog(): void {
   ensureEl("markerIconStroke").addEventListener("input", changeIconStroke);
   ensureEl("markerIconPaintReset").addEventListener("click", resetIconPaint);
   ensureEl("markerNotes").addEventListener("click", editMarkerLegend);
+  ensureEl("markerAiLore").addEventListener("click", openMarkerAiLore);
+  ensureEl("markerAiArt").addEventListener("click", openMarkerAiArt);
   ensureEl("markerRadius").addEventListener("click", openMarkersInRadius);
   ensureEl("markerLock").addEventListener("click", toggleMarkerLock);
   ensureEl("markerAdd").addEventListener("click", toggleAddMarker);
@@ -299,6 +303,17 @@ function setSameTypeAppearance(appearance: MarkerAppearance): void {
 
 function editMarkerLegend(): void {
   void Controllers.NotesEditor.open({ type: "marker", id: selectedMarker.i });
+}
+
+function openMarkerAiLore(): void {
+  void Controllers.AiGenerator.open("", undefined, {
+    targetRef: { type: "marker", id: selectedMarker.i },
+    preset: "entity-lore"
+  });
+}
+
+function openMarkerAiArt(): void {
+  void Controllers.AiArtStudio.open({ type: "marker", id: selectedMarker.i }, "scene");
 }
 
 function openMarkersInRadius(): void {

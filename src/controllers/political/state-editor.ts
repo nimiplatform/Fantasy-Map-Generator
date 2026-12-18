@@ -113,6 +113,8 @@ function renderDialog(): void {
       <button id="stateEditorLocate" data-tip="${t("Locate on map")}" class="icon-target"></button>
       <button id="stateEditorFocus" data-tip="${t("Toggle state focus")}" class="icon-pin"></button>
       ${noteButton("stateEditorNotes", t("Edit free text notes (legend)"))}
+      <button id="stateEditorAiLore" data-tip="${t("Generate AI state lore & diplomacy brief (Nimi Runtime)")}" class="icon-robot"></button>
+      <button id="stateEditorAiArt" data-tip="${t("Generate AI emblem or regional art (Nimi Runtime)")}" class="icon-button-screenshot"></button>
       <button id="stateEditorLock" class="icon-lock-open" data-lock-tip></button>
       <button id="stateEditorRemove" data-tip="${t("Remove")}" data-shortcut="Delete" class="icon-trash fastDelete" style="margin-left: auto"></button>
     </div>
@@ -136,6 +138,14 @@ function renderDialog(): void {
   ensureEl("stateEditorNotes").addEventListener(
     "click",
     () => void Controllers.NotesEditor.open({ type: "state", id: stateId })
+  );
+  ensureEl("stateEditorAiLore").addEventListener(
+    "click",
+    () => void Controllers.AiGenerator.open("", undefined, { targetRef: { type: "state", id: stateId }, preset: "entity-lore" })
+  );
+  ensureEl("stateEditorAiArt").addEventListener(
+    "click",
+    () => void Controllers.AiArtStudio.open({ type: "state", id: stateId }, "emblem")
   );
   ensureEl("stateEditorLock").addEventListener("click", toggleLock);
   ensureEl("stateEditorRemove").addEventListener("click", () => remove(stateId));

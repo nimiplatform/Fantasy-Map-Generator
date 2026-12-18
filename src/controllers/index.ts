@@ -3,6 +3,7 @@ import { createRegistry } from "@/utils/registry";
 
 export const Controllers = createRegistry(
   {
+    AiArtStudio: () => import("@/controllers/ai-art-studio").then(m => m.AiArtStudio),
     AiGenerator: () => import("@/controllers/ai-generator").then(m => m.AiGenerator),
     BattleScreen: () => import("@/controllers/political/battle/battle-screen").then(m => m.BattleScreen),
     BiomesEditor: () => import("@/controllers/physical/biomes-editor").then(m => m.BiomesEditor),

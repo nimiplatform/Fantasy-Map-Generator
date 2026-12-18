@@ -4,6 +4,7 @@ import { Controllers } from "@/controllers";
 import { Options } from "@/model/options/options-model";
 import { Pins } from "@/model/options/pins";
 import { Layers } from "@/renderers/layers";
+import { isNimiRuntimeBuild } from "@/nimi/runtime";
 import { Services } from "@/services";
 import { ARROW_TIP_KEY } from "@/services/versioning";
 import { Dialog } from "@/ui/dialog/dialog";
@@ -24,8 +25,10 @@ export function initShell(): void {
   addDragToUpload();
   initAssistantBubble();
 
-  if (!isLocalhost() && !isElectron()) window.onbeforeunload = () => t("Are you sure you want to navigate away?");
+  if (!isLocalhost() && !isElectron() && !isNimiRuntimeBuild())
+    window.onbeforeunload = () => t("Are you sure you want to navigate away?");
   if (isElectron()) removeWebOnlyControls();
+  else if (isNimiRuntimeBuild()) findEl("getAppButton")?.remove();
 }
 
 // the page template's own text: selector, text (null keeps it) and tooltip
@@ -161,7 +164,7 @@ function addDragToUpload(): void {
 
 /** The app is a static site, but it fetches assets: opening index.html from disk cannot work */
 export function warnIfServerless(): boolean {
-  if (location.hostname) return false;
+  if (location.hostname || isNimiRuntimeBuild()) return false;
 
   const wiki = "https://github.com/Azgaar/Fantasy-Map-Generator/wiki/Run-FMG-locally";
   Dialog.message({

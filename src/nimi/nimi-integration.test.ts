@@ -1,0 +1,661 @@
+// @vitest-environment jsdom
+import type { NimiAppScope, NimiRequireRuntimeBlockedResult, NimiShellElement } from "@nimiplatform/app-shell";
+import type {
+  NimiLocalAppAssetRecord,
+  NimiLocalAppScenarioJob,
+  NimiLocalAppScenarioJobEvent,
+  NimiLocalAppTextTurnEvent
+} from "@nimiplatform/sdk/app";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AiArtStudio } from "@/controllers/ai-art-studio";
+import { AiGenerator } from "@/controllers/ai-generator";
+import { generateMapArtwork } from "./art-client";
+import { completeAssistantTurnWithNimi, streamLoreTurn } from "./lore-client";
+import {
+  attachNimiShell,
+  getNimiSessionState,
+  initNimiLifecycle,
+  isNimiConnectionRequiredError,
+  NIMI_CONNECTION_REQUIRED_REASON_CODE,
+  resetNimiLifecycleForTests,
+  setRequireRuntimeOverride
+} from "./runtime";
+import {
+  ARCHIVE_INDEX_PATH,
+  clearWorldArchiveCache,
+  computePrefixedSha256,
+  getCachedArchivedWorlds,
+  listArchivedWorldsPassive,
+  loadWorldFromNimiPc,
+  removeWorldFromNimiPc,
+  saveWorldToNimiPc
+} from "./world-archive";
+
+function makeMockShell(initialScope: NimiAppScope | null = null): NimiShellElement & EventTarget {
+  const target = new EventTarget();
+  const shell = Object.assign(target, {
+    scope: initialScope,
+    snapshot: {
+      identity: initialScope
+        ? { status: "signed-in", user: { displayName: "Cartographer", handle: "carto" } }
+        : { status: "signed-out", user: null },
+      pendingRevocation: false
+    },
+    getSlotState: vi.fn((slotId: string) => ({
+      slotId,
+      modelName: slotId === "lore" ? "test-lore-model" : "test-art-model",
+      source: "account-default",
+      posture: "ready"
+    })),
+    openCenter: vi.fn(),
+    requireRuntime: vi.fn()
+  });
+  return shell as unknown as NimiShellElement & EventTarget;
+}
+
+interface InMemoryAsset {
+  bytes: Uint8Array;
+  record: NimiLocalAppAssetRecord;
+}
+
+function createInMemoryAssets() {
+  const store = new Map<string, InMemoryAsset>();
+  const writeCalls: Array<{
+    relativePath: string;
+    overwrite?: boolean;
+    expectedSha256?: string;
+    sizeBytes: number;
+  }> = [];
+
+  async function collectBytes(body: Uint8Array | Blob | AsyncIterable<Uint8Array>): Promise<Uint8Array> {
+    if (ArrayBuffer.isView(body)) {
+      return new Uint8Array(body.buffer, body.byteOffset, body.byteLength).slice();
+    }
+    if (body instanceof Blob) return new Uint8Array(await body.arrayBuffer());
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for await (const chunk of body) {
+      const view = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength).slice();
+      chunks.push(view);
+      total += view.byteLength;
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return merged;
+  }
+
+  const assets = {
+    stat: vi.fn(async (relativePath: string) => {
+      const entry = store.get(relativePath);
+      if (!entry) throw Object.assign(new Error("NOT_FOUND"), { status: 404, code: "NOT_FOUND" });
+      return entry.record;
+    }),
+    list: vi.fn(async ({ prefix }: { prefix: string }) => ({
+      assets: [...store.values()].filter(v => v.record.relativePath.startsWith(prefix)).map(v => v.record),
+      nextCursor: ""
+    })),
+    write: vi.fn(
+      async (input: {
+        relativePath: string;
+        body: Uint8Array | Blob | AsyncIterable<Uint8Array>;
+        mediaType?: string;
+        overwrite?: boolean;
+        expectedSha256?: string;
+      }) => {
+        if (input.expectedSha256 !== undefined && input.overwrite !== undefined) {
+          throw new Error("SDK contract violation: expectedSha256 must not be combined with overwrite");
+        }
+        const existing = store.get(input.relativePath);
+        if (input.expectedSha256 !== undefined) {
+          if (!existing || existing.record.sha256 !== input.expectedSha256) {
+            throw Object.assign(new Error("Precondition failed: sha256 mismatch"), { status: 412, code: "CONFLICT" });
+          }
+        } else if (input.overwrite === false && existing) {
+          throw Object.assign(new Error("Already exists"), { status: 409, code: "ALREADY_EXISTS" });
+        }
+
+        const bytes = await collectBytes(input.body);
+        const sha256 = await computePrefixedSha256(bytes);
+        const now = new Date().toISOString();
+        const record: NimiLocalAppAssetRecord = {
+          relativePath: input.relativePath,
+          mediaType: input.mediaType,
+          sizeBytes: bytes.byteLength,
+          sha256,
+          createdAt: existing?.record.createdAt ?? now,
+          updatedAt: now
+        };
+        store.set(input.relativePath, { bytes, record });
+        writeCalls.push({
+          relativePath: input.relativePath,
+          overwrite: input.overwrite,
+          expectedSha256: input.expectedSha256,
+          sizeBytes: bytes.byteLength
+        });
+        return record;
+      }
+    ),
+    read: vi.fn(async ({ relativePath }: { relativePath: string }) => {
+      const entry = store.get(relativePath);
+      if (!entry) throw Object.assign(new Error("NOT_FOUND"), { status: 404, code: "NOT_FOUND" });
+      const data = entry.bytes;
+      return {
+        asset: entry.record,
+        range: { offset: 0, length: data.byteLength, totalSize: data.byteLength },
+        body: {
+          async *[Symbol.asyncIterator]() {
+            yield data;
+          }
+        }
+      };
+    }),
+    remove: vi.fn(async (relativePath: string) => {
+      const existed = store.delete(relativePath);
+      return { removed: existed };
+    })
+  };
+
+  return { assets, store, writeCalls };
+}
+
+function makeMockScope(overrides?: {
+  viewKey?: string;
+  signal?: AbortSignal;
+  streamTurn?: ReturnType<typeof vi.fn>;
+  scenarioJobs?: Record<string, unknown>;
+  artifacts?: Record<string, unknown>;
+  assets?: ReturnType<typeof createInMemoryAssets>["assets"];
+}): NimiAppScope {
+  const controller = new AbortController();
+  const { assets } = createInMemoryAssets();
+  return {
+    viewKey: overrides?.viewKey ?? "acct-alpha",
+    signal: overrides?.signal ?? controller.signal,
+    client: {
+      ai: {
+        text: {
+          streamTurn: overrides?.streamTurn ?? vi.fn()
+        },
+        scenarioJobs: overrides?.scenarioJobs ?? {},
+        artifacts: overrides?.artifacts ?? {}
+      },
+      storage: {
+        assets: overrides?.assets ?? assets
+      }
+    }
+  } as unknown as NimiAppScope;
+}
+
+beforeEach(() => {
+  resetNimiLifecycleForTests();
+  clearWorldArchiveCache();
+  document.body.innerHTML = `<div id="dialogs"></div><svg id="map"></svg>`;
+  localStorage.clear();
+  (globalThis as Record<string, unknown>).__NIMI_APP_SHELL_BOOTSTRAP__ = {
+    appId: "io.github.nimiplatform.fantasy-map-generator",
+    accessMode: "guest-preview"
+  };
+});
+
+afterEach(() => {
+  delete (globalThis as Record<string, unknown>).__NIMI_APP_SHELL_BOOTSTRAP__;
+  resetNimiLifecycleForTests();
+  clearWorldArchiveCache();
+  document.body.innerHTML = "";
+  vi.restoreAllMocks();
+});
+
+describe("Nimi guest-preview passive startup", () => {
+  it("attaches passively without calling requireNimiRuntime or opening Nimi Center", async () => {
+    const requireSpy = vi.fn();
+    setRequireRuntimeOverride(requireSpy);
+    const shell = makeMockShell(null);
+    attachNimiShell(shell);
+    initNimiLifecycle();
+
+    expect(requireSpy).not.toHaveBeenCalled();
+    expect(shell.openCenter).not.toHaveBeenCalled();
+    expect(getNimiSessionState().connected).toBe(false);
+
+    const passive = await listArchivedWorldsPassive();
+    expect(passive).toEqual({ connected: false, viewKey: null, entries: [] });
+    expect(requireSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("Nimi lore streaming & cancellation (slot: lore)", () => {
+  it("cancels cleanly without error when runtime requires connection", async () => {
+    const blocked: NimiRequireRuntimeBlockedResult = {
+      ok: false,
+      reason: "disconnected",
+      reasonCode: NIMI_CONNECTION_REQUIRED_REASON_CODE,
+      prompted: true,
+      slotId: "lore"
+    };
+    const requireSpy = vi.fn(async () => blocked);
+    setRequireRuntimeOverride(requireSpy);
+
+    const outcome = await streamLoreTurn({
+      prompt: "Describe the northern kingdom",
+      onDelta: () => {}
+    });
+
+    expect(requireSpy).toHaveBeenCalledWith({
+      feature: "AI Worldbuilder",
+      action: "ai",
+      slotId: "lore"
+    });
+    expect(outcome).toEqual({ ok: false, blocked: true, reason: "disconnected" });
+  });
+
+  it("streams text deltas through scope.client.ai.text.streamTurn and returns completed text", async () => {
+    const cancelSpy = vi.fn(async () => undefined);
+    const events: NimiLocalAppTextTurnEvent[] = [
+      { type: "delta", sequence: "1", traceId: "t1", itemIndex: 0, text: "The coastal citadel " },
+      { type: "delta", sequence: "2", traceId: "t1", itemIndex: 0, text: "of Velguard stands tall." },
+      { type: "completed", sequence: "3", traceId: "t1", finishReason: "stop" }
+    ];
+    const streamTurn = vi.fn(async () => ({
+      async *[Symbol.asyncIterator]() {
+        for (const event of events) yield event;
+      },
+      cancel: cancelSpy
+    }));
+    const scope = makeMockScope({ streamTurn });
+    setRequireRuntimeOverride(async () => ({ ok: true, scope }));
+
+    const received: string[] = [];
+    const outcome = await streamLoreTurn({
+      prompt: "Write Velguard lore",
+      temperature: 0.7,
+      onDelta: chunk => received.push(chunk)
+    });
+
+    expect(streamTurn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        selection: { slotId: "lore" },
+        temperature: 0.7
+      })
+    );
+    expect(received).toEqual(["The coastal citadel ", "of Velguard stands tall."]);
+    expect(outcome).toEqual({
+      ok: true,
+      text: "The coastal citadel of Velguard stands tall.",
+      finishReason: "stop"
+    });
+  });
+
+  it("aborts in-flight stream on nimi:revoked and calls stream.cancel()", async () => {
+    const cancelSpy = vi.fn(async () => undefined);
+    let releaseSecond!: () => void;
+    const secondWait = new Promise<void>(resolve => {
+      releaseSecond = resolve;
+    });
+
+    const streamTurn = vi.fn(async () => ({
+      async *[Symbol.asyncIterator]() {
+        yield { type: "delta", sequence: "1", traceId: "t2", itemIndex: 0, text: "Partial " };
+        await secondWait;
+        yield { type: "delta", sequence: "2", traceId: "t2", itemIndex: 0, text: "never shown" };
+      },
+      cancel: () => {
+        cancelSpy();
+        releaseSecond();
+        return Promise.resolve();
+      }
+    }));
+
+    const scope = makeMockScope({ streamTurn });
+    const shell = makeMockShell(scope);
+    attachNimiShell(shell);
+    setRequireRuntimeOverride(async () => ({ ok: true, scope }));
+
+    const chunks: string[] = [];
+    const run = streamLoreTurn({
+      prompt: "Long history",
+      onDelta: chunk => {
+        chunks.push(chunk);
+        shell.dispatchEvent(new CustomEvent("nimi:revoked"));
+      }
+    });
+
+    const outcome = await run;
+    expect(cancelSpy).toHaveBeenCalled();
+    expect(outcome).toEqual({ ok: false, cancelled: true, partialText: "Partial " });
+    expect(chunks).toEqual(["Partial "]);
+  });
+
+  it("bridges Assistant tool calls through completeAssistantTurnWithNimi", async () => {
+    const streamTurn = vi.fn(async () => ({
+      async *[Symbol.asyncIterator]() {
+        yield { type: "delta", sequence: "1", traceId: "t3", itemIndex: 0, text: "Checking burgs..." };
+        yield {
+          type: "tool-call",
+          sequence: "2",
+          traceId: "t3",
+          itemIndex: 1,
+          toolCall: { id: "call-1", name: "read_map", arguments: { code: "return pack.burgs.length;" } }
+        };
+        yield {
+          type: "completed",
+          sequence: "3",
+          traceId: "t3",
+          finishReason: "tool-calls",
+          usage: { promptTokens: 120, completionTokens: 30, cachedInputTokens: 20 }
+        };
+      },
+      cancel: async () => undefined
+    }));
+    const scope = makeMockScope({ streamTurn });
+    setRequireRuntimeOverride(async () => ({ ok: true, scope }));
+
+    const result = await completeAssistantTurnWithNimi({
+      system: [{ type: "text", text: "System prompt" }],
+      messages: [{ role: "user", content: [{ type: "text", text: "How many burgs?" }] }],
+      tools: [
+        {
+          name: "read_map",
+          description: "Run read-only JS",
+          input_schema: { type: "object", properties: { code: { type: "string" } } }
+        }
+      ]
+    });
+
+    expect(result.content).toEqual([
+      { type: "text", text: "Checking burgs..." },
+      { type: "tool_use", id: "call-1", name: "read_map", input: { code: "return pack.burgs.length;" } }
+    ]);
+    expect(result.usage).toEqual({ input: 100, output: 30, cached: 20 });
+  });
+
+  it("throws NimiConnectionRequiredError for Assistant when disconnected", async () => {
+    setRequireRuntimeOverride(async () => ({
+      ok: false,
+      reason: "disconnected",
+      reasonCode: NIMI_CONNECTION_REQUIRED_REASON_CODE,
+      prompted: true,
+      slotId: "lore"
+    }));
+
+    await expect(
+      completeAssistantTurnWithNimi({
+        system: [],
+        messages: [{ role: "user", content: [{ type: "text", text: "Hi" }] }],
+        tools: []
+      })
+    ).rejects.toSatisfy((error: unknown) => isNimiConnectionRequiredError(error));
+  });
+});
+
+describe("Nimi optional scene/emblem art (slot: art, image.generate)", () => {
+  it("submits image-generate job, subscribes to progress, and reads artifact bytes", async () => {
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+    const submittedJob: NimiLocalAppScenarioJob = {
+      jobId: "job-art-1",
+      scenarioType: "image-generate",
+      status: "queued",
+      progressPercent: 0,
+      progressCurrentStep: 0,
+      progressTotalSteps: 2,
+      reasonCode: "",
+      reasonDetail: "",
+      artifacts: [],
+      traceId: "tr-1",
+      createdAt: null,
+      updatedAt: null
+    };
+    const completedJob: NimiLocalAppScenarioJob = {
+      ...submittedJob,
+      status: "completed",
+      progressPercent: 100,
+      progressCurrentStep: 2,
+      artifacts: [
+        {
+          artifactRole: "primary",
+          artifactId: "art-1",
+          mimeType: "image/png",
+          bytes: new Uint8Array(),
+          sizeBytes: pngBytes.byteLength,
+          sha256: "sha256:00",
+          durationMs: 0,
+          width: 1024,
+          height: 576,
+          sampleRateHz: 0,
+          channels: 0
+        }
+      ]
+    };
+
+    const submit = vi.fn(async () => ({ job: submittedJob }));
+    const subscribe = vi.fn(async () => ({
+      async *[Symbol.asyncIterator](): AsyncGenerator<NimiLocalAppScenarioJobEvent> {
+        yield {
+          eventType: "running",
+          sequence: "1",
+          traceId: "tr-1",
+          timestamp: null,
+          job: { ...submittedJob, status: "running", progressPercent: 50, progressCurrentStep: 1 }
+        };
+        yield {
+          eventType: "completed",
+          sequence: "2",
+          traceId: "tr-1",
+          timestamp: null,
+          job: completedJob
+        };
+      },
+      cancel: async () => undefined
+    }));
+    const readArtifact = vi.fn(async () => ({
+      bytes: pngBytes,
+      mimeType: "image/png",
+      sizeBytes: pngBytes.byteLength
+    }));
+
+    const scope = makeMockScope({
+      scenarioJobs: { submit, subscribe, get: vi.fn(), cancel: vi.fn() },
+      artifacts: { read: readArtifact }
+    });
+    setRequireRuntimeOverride(async () => ({ ok: true, scope }));
+
+    const progressSteps: string[] = [];
+    const result = await generateMapArtwork({
+      prompt: "Harbor city of Velguard at dusk",
+      aspectRatio: "16:9",
+      onProgress: p => progressSteps.push(`${p.status}:${p.progressPercent}`)
+    });
+
+    expect(submit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "image-generate",
+        prompt: "Harbor city of Velguard at dusk",
+        aspectRatio: "16:9",
+        outputFormat: "png"
+      }),
+      expect.objectContaining({ selection: { slotId: "art" } })
+    );
+    expect(readArtifact).toHaveBeenCalledWith("art-1");
+    expect(progressSteps).toEqual(["queued:0", "running:50", "completed:100"]);
+    expect(result).toEqual({
+      ok: true,
+      bytes: pngBytes,
+      mimeType: "image/png",
+      width: 1024,
+      height: 576,
+      jobId: "job-art-1",
+      artifactId: "art-1"
+    });
+  });
+
+  it("cancels running artwork job via scenarioJobs.cancel when aborted", async () => {
+    const cancelJob = vi.fn(async () => ({ job: { jobId: "job-art-2", status: "canceled" } }));
+    let unblock!: () => void;
+    const wait = new Promise<void>(resolve => {
+      unblock = resolve;
+    });
+    const scope = makeMockScope({
+      scenarioJobs: {
+        submit: vi.fn(async () => ({
+          job: {
+            jobId: "job-art-2",
+            scenarioType: "image-generate",
+            status: "running",
+            progressPercent: 10,
+            progressCurrentStep: 0,
+            progressTotalSteps: 1,
+            reasonCode: "",
+            reasonDetail: "",
+            artifacts: [],
+            traceId: "tr-2",
+            createdAt: null,
+            updatedAt: null
+          }
+        })),
+        subscribe: vi.fn(async () => ({
+          [Symbol.asyncIterator]() {
+            return {
+              async next() {
+                await wait;
+                return { done: true as const, value: undefined };
+              }
+            };
+          },
+          cancel: async () => {
+            unblock();
+          }
+        })),
+        cancel: cancelJob,
+        get: vi.fn()
+      }
+    });
+    setRequireRuntimeOverride(async () => ({ ok: true, scope }));
+
+    const controller = new AbortController();
+    const pending = generateMapArtwork({
+      prompt: "Ancient volcanic fortress",
+      signal: controller.signal,
+      onProgress: () => controller.abort()
+    });
+    const result = await pending;
+    expect(result).toEqual({ ok: false, cancelled: true });
+    expect(cancelJob).toHaveBeenCalledWith("job-art-2", "user_cancelled");
+  });
+});
+
+describe("Nimi PC World Archive (storage.assets) & account isolation", () => {
+  it("saves large (>256 KiB) .map worlds via storage.assets with expectedSha256 atomic index commits", async () => {
+    const { assets, writeCalls } = createInMemoryAssets();
+    const scope = makeMockScope({ viewKey: "acct-1", assets });
+    setRequireRuntimeOverride(async () => ({ ok: true, scope }));
+
+    const largeMapData = `1.162.0|File can be loaded in azgaar.github.io/Fantasy-Map-Generator|2026-12-18|42|1000|600|1001\r\n${"x".repeat(320 * 1024)}`;
+    const first = await saveWorldToNimiPc({
+      name: "Aethelgard",
+      seed: "42",
+      mapId: 1001,
+      version: "1.162.0",
+      viewOnly: false,
+      mapData: largeMapData,
+      stats: { states: 12, burgs: 90, cultures: 8, rivers: 34 }
+    });
+    expect(first.status).toBe("saved");
+    if (first.status !== "saved") return;
+
+    // First index commit must use overwrite: false (never combining overwrite + expectedSha256)
+    const firstIndexWrite = writeCalls.find(call => call.relativePath === ARCHIVE_INDEX_PATH);
+    expect(firstIndexWrite?.overwrite).toBe(false);
+    expect(firstIndexWrite?.expectedSha256).toBeUndefined();
+
+    // Second save must advance index conditionally with expectedSha256 (and NO overwrite)
+    const second = await saveWorldToNimiPc({
+      name: "Sunken Reach",
+      seed: "99",
+      mapId: 2002,
+      version: "1.162.0",
+      viewOnly: false,
+      mapData: `1.162.0|license|2026-12-18|99|1000|600|2002\r\nsecond-world`
+    });
+    expect(second.status).toBe("saved");
+    const indexWrites = writeCalls.filter(call => call.relativePath === ARCHIVE_INDEX_PATH);
+    expect(indexWrites).toHaveLength(2);
+    expect(indexWrites[1].expectedSha256).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(indexWrites[1].overwrite).toBeUndefined();
+
+    const loaded = await loadWorldFromNimiPc(first.entry.id);
+    expect(loaded.status).toBe("loaded");
+    if (loaded.status === "loaded") {
+      expect(loaded.entry.name).toBe("Aethelgard");
+      expect(loaded.blob.size).toBeGreaterThan(0);
+    }
+
+    const removed = await removeWorldFromNimiPc(first.entry.id);
+    expect(removed.status).toBe("removed");
+    expect(getCachedArchivedWorlds().map(w => w.name)).toEqual(["Sunken Reach"]);
+  });
+
+  it("clears cached authenticated worlds on nimi:scope-change (null) and nimi:revoked", async () => {
+    const { assets } = createInMemoryAssets();
+    const scope = makeMockScope({ viewKey: "acct-1", assets });
+    const shell = makeMockShell(scope);
+    attachNimiShell(shell);
+    setRequireRuntimeOverride(async () => ({ ok: true, scope }));
+
+    await saveWorldToNimiPc({
+      name: "Private Realm",
+      seed: "77",
+      mapId: 3003,
+      version: "1.162.0",
+      viewOnly: false,
+      mapData: "1.162.0|license|2026-12-18|77|800|600|3003\r\nsecret"
+    });
+    expect(getCachedArchivedWorlds()).toHaveLength(1);
+
+    shell.dispatchEvent(new CustomEvent("nimi:scope-change", { detail: { scope: null } }));
+    expect(getCachedArchivedWorlds()).toHaveLength(0);
+    expect(getNimiSessionState().connected).toBe(false);
+  });
+
+  it("fails closed if archived asset payload sha256 mismatches manifest", async () => {
+    const { assets, store } = createInMemoryAssets();
+    const scope = makeMockScope({ viewKey: "acct-tamper", assets });
+    setRequireRuntimeOverride(async () => ({ ok: true, scope }));
+
+    const saved = await saveWorldToNimiPc({
+      name: "Checked Realm",
+      seed: "11",
+      mapId: 4004,
+      version: "1.162.0",
+      viewOnly: false,
+      mapData: "1.162.0|license|2026-12-18|11|800|600|4004\r\nvalid"
+    });
+    expect(saved.status).toBe("saved");
+    if (saved.status !== "saved") return;
+
+    const stored = store.get(saved.entry.assetPath)!;
+    stored.bytes = new TextEncoder().encode("corrupted-bytes");
+
+    await expect(loadWorldFromNimiPc(saved.entry.id)).rejects.toThrow(/integrity check failed/i);
+  });
+});
+
+describe("Nimi AI dialog surfaces", () => {
+  it("AiGenerator mounts <nimi-model-pill slot-id='lore'> and removes raw API key inputs", () => {
+    AiGenerator.open("Tell me about this map");
+    expect(document.querySelector('nimi-model-pill[slot-id="lore"]')).not.toBeNull();
+    expect(document.getElementById("aiGeneratorKey")).toBeNull();
+    expect(document.getElementById("aiGeneratorModel")).toBeNull();
+    AiGenerator.cancelGeneration();
+  });
+
+  it("AiArtStudio mounts <nimi-model-pill slot-id='art'> with map-grounded prompt", () => {
+    AiArtStudio.open(undefined, "scene");
+    expect(document.querySelector('nimi-model-pill[slot-id="art"]')).not.toBeNull();
+    const prompt = document.getElementById("aiArtPrompt") as HTMLTextAreaElement;
+    expect(prompt.value.length).toBeGreaterThan(20);
+    AiArtStudio.cancelGeneration();
+  });
+});

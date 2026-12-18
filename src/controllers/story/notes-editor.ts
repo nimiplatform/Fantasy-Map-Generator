@@ -129,7 +129,7 @@ function renderDialog(): void {
       <textarea id="notesSource" hidden spellcheck="false"></textarea>
       <div id="notesFooter">
         <button id="notesFocus" data-tip="${t("Focus on selected object")}" class="icon-target"></button>
-        <button id="notesGenerateWithAi" data-tip="${t("Azgaar Assistant")}" class="icon-robot"></button>
+        <button id="notesGenerateWithAi" data-tip="${t("AI Worldbuilder & Lore (Nimi Runtime)")}" class="icon-robot"></button>
         <button id="notesPin" data-tip="${t("Toggle notes box display: hide or do not hide the box on mouse move")}" class="icon-pin"></button>
         <button id="notesSourceToggle" data-tip="${t("Edit the note as HTML")}" class="icon-edit"></button>
         <button id="notesFullscreen" data-tip="${t("Toggle fullscreen")}" class="icon-resize-full"></button>
@@ -285,7 +285,31 @@ function removeSelectedNote(): void {
 }
 
 function openAiGenerator(): void {
-  Controllers.Assistant.open();
+  const ref = selectedRef();
+  void Controllers.AiGenerator.open(
+    "",
+    result => {
+      if (!ref) return;
+      const html = result
+        .split(/\n{2,}/)
+        .map(paragraph => paragraph.trim())
+        .filter(Boolean)
+        .map(
+          paragraph =>
+            `<p>${paragraph
+              .replace(/&/g, "&amp;")
+              .replace(/</g, "&lt;")
+              .replace(/>/g, "&gt;")
+              .replace(/\n/g, "<br>")}</p>`
+        )
+        .join("");
+      const existing = Notes.get(ref);
+      const next = existing ? `${existing}\n${html}` : html;
+      Notes.set(ref, next);
+      if (findEl("notesEditor")) showNote(ref);
+    },
+    { targetRef: ref, preset: ref ? "entity-lore" : "world-history" }
+  );
 }
 
 /** Notes are exchanged as csv addressed by entity, so an uploaded note always has an owner */

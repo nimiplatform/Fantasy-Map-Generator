@@ -1,14 +1,15 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
+import { nimiAppVitePlugin } from "@nimiplatform/app-tools/vite";
 import type { Plugin, ViteDevServer } from "vite";
 
+const repoRoot = dirname(fileURLToPath(import.meta.url));
+
 /**
- * The desktop app ships the same renderer, minus the parts that only make sense on the web:
- * Google Analytics (a program that phones home on launch is a different bargain than a web page),
- * and the PWA plumbing, which `services/platform.ts` already skips under Electron
+ * Strips web-only analytics and PWA manifest tags that do not belong in Nimi Desktop or Hosted Web shells.
  */
-const stripWebOnlyTags = {
+const stripWebOnlyTags: Plugin = {
   name: "strip-web-only-tags",
   transformIndexHtml: (html: string) =>
     html
@@ -22,9 +23,9 @@ const stripWebOnlyTags = {
  * as the latest Patreon post. Its header image is the folder's `header.jpg` (or .png, .webp), else the note's first
  * image. Only this one image is bundled, so the update window shows it offline too
  */
-const UPDATES = "docs/updates";
+const UPDATES = resolve(repoRoot, "docs/updates");
 const LATEST_UPDATE = "virtual:latest-update";
-const latestUpdate = {
+const latestUpdate: Plugin = {
   name: "latest-update",
   resolveId: (id: string) => (id === LATEST_UPDATE ? `\0${LATEST_UPDATE}` : undefined),
   load(id: string) {
@@ -46,15 +47,13 @@ const latestUpdate = {
     return `import image from ${JSON.stringify(`${resolve(dir, header)}?url`)};
 export default { version: ${JSON.stringify(folder!.slice(1))}, title: ${JSON.stringify(title)}, image };`;
   },
-  // the dev server keeps a loaded module: drop it when a note or image is added, so the next load reads the folder again
   configureServer(server: ViteDevServer) {
-    const updates = resolve(UPDATES);
     const refresh = (file: string) => {
-      if (!file.startsWith(updates)) return;
+      if (!file.startsWith(UPDATES)) return;
       const module = server.moduleGraph.getModuleById(`\0${LATEST_UPDATE}`);
       if (module) server.moduleGraph.invalidateModule(module);
     };
-    server.watcher.add(updates);
+    server.watcher.add(UPDATES);
     server.watcher.on("add", refresh).on("unlink", refresh).on("change", refresh);
   }
 };
@@ -72,7 +71,7 @@ const slimEnglish: Plugin = {
 
 /** main.ts imports the app once the interface strings are in: these links let its chunks download meanwhile */
 const preloadApp = (): Plugin => {
-  let base = "/";
+  let base = "./";
   return {
     name: "preload-app",
     configResolved: config => void (base = config.base),
@@ -83,7 +82,7 @@ const preloadApp = (): Plugin => {
         const app = chunks.find(chunk => chunk.facadeModuleId?.endsWith("/src/app/index.ts"));
         const files = new Set(app ? [app.fileName] : []);
         for (const file of files) chunks.find(chunk => chunk.fileName === file)?.imports.forEach(name => files.add(name));
-        const fresh = [...files].filter(file => !html.includes(file)); // Vite links the entry's own imports itself
+        const fresh = [...files].filter(file => !html.includes(file));
         return fresh.map(file => ({
           tag: "link",
           attrs: { rel: "modulepreload", crossorigin: true, href: base + file },
@@ -94,32 +93,48 @@ const preloadApp = (): Plugin => {
   };
 };
 
-export default ({ mode }: { mode: string }) => ({
-  root: "./src",
-  base: mode === "electron" ? "./" : process.env.NETLIFY ? "/" : "/Fantasy-Map-Generator/",
-  plugins: [slimEnglish, preloadApp(), latestUpdate, ...(mode === "electron" ? [stripWebOnlyTags] : [])],
-  build: {
-    outDir: mode === "electron" ? "../dist-electron/renderer" : "../dist",
-    assetsDir: "./",
-    emptyOutDir: true, // outDir sits outside root, so Vite would otherwise keep every past build's chunks
-    rollupOptions: {
-      output: {
-        // icon-sets.ts loads each set's SVGs on demand; one chunk per set: burg styles, relief sets and charge categories are subdirectories
-        manualChunks(id: string) {
-          const path = id.match(/src\/assets\/icons\/(.+)\/[^/]+\.svg/)?.[1];
-          if (!path) return undefined;
-          const [family, set] = path.split("/");
-          return family === "relief" || family === "charges" || family === "burgs"
-            ? `icons-${family}-${set}`
-            : `icons-${family}`;
+export default ({ mode }: { mode: string }) => {
+  const isWebCarrier = mode === "web" || mode === "web-release" || process.env.NIMI_APP_CARRIER === "web";
+  const outDir = resolve(repoRoot, isWebCarrier ? "dist/web" : "dist/renderer");
+
+  return {
+    root: "./src",
+    base: "./",
+    plugins: [
+      nimiAppVitePlugin({
+        root: repoRoot,
+        ...(isWebCarrier ? { env: { NIMI_APP_CARRIER: "web" } } : {})
+      }),
+      slimEnglish,
+      preloadApp(),
+      latestUpdate,
+      stripWebOnlyTags
+    ],
+    define: {
+      "import.meta.env.VITE_NIMI_MODE": JSON.stringify("1")
+    },
+    build: {
+      outDir,
+      assetsDir: "./",
+      emptyOutDir: true,
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            const path = id.match(/src\/assets\/icons\/(.+)\/[^/]+\.svg/)?.[1];
+            if (!path) return undefined;
+            const [family, set] = path.split("/");
+            return family === "relief" || family === "charges" || family === "burgs"
+              ? `icons-${family}-${set}`
+              : `icons-${family}`;
+          }
         }
       }
+    },
+    publicDir: "../public",
+    resolve: {
+      alias: {
+        "@": fileURLToPath(new URL("./src", import.meta.url))
+      }
     }
-  },
-  publicDir: "../public",
-  resolve: {
-    alias: {
-      "@": fileURLToPath(new URL("./src", import.meta.url))
-    }
-  }
-});
+  };
+};

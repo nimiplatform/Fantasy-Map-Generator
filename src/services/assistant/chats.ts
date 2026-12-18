@@ -4,8 +4,8 @@ import { log } from "@/utils/logger";
 import type { Message, Usage } from "./provider/providers";
 import type { RunResult } from "./provider/runtime";
 
-/** Who asks: a Guest or Member of the Azgaar server, or the user's own key */
-export type Tier = "guest" | "member" | "key";
+/** Who asks: a Guest or Member of the Azgaar server, the user's own key, or Nimi Runtime */
+export type Tier = "guest" | "member" | "key" | "nimi";
 
 /** One value a proposal changes, before and after. `key` and `field` tell what it is:
  * - an entity's field: `burg:12` · `name` (nested fields as `label.text`)
@@ -157,13 +157,15 @@ export function touch(chat: Chat): void {
 }
 
 export function canContinue(chat: Chat, tier: Tier | null, mapId: number): boolean {
+  if (!tier || chat.mapId !== mapId) return false;
+  if (tier === "nimi" || chat.tier === "nimi") return chat.tier === tier;
   // Guest and Member share the Azgaar server's answerer
-  return Boolean(tier) && (chat.tier === "key") === (tier === "key") && chat.mapId === mapId;
+  return (chat.tier === "key") === (tier === "key");
 }
 
 // An image's data is not re-sent once its question is answered, so it does not count
 export const isLong = (chat: Chat): boolean =>
-  chat.tier === "key" &&
+  (chat.tier === "key" || chat.tier === "nimi") &&
   JSON.stringify(chat.messages, (key, value) => (key === "data" && typeof value === "string" ? "" : value)).length >
     100_000;
 

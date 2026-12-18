@@ -1,0 +1,58 @@
+schema_version: 2
+app_id: io.github.nimiplatform.fantasy-map-generator
+profile: standalone
+manifest_role: submitted-input
+carriers:
+  - managed-web
+  - web
+locales:
+  en:
+    display_name: Fantasy Map Generator
+    summary: Procedurally generate, edit, and export fantasy worlds with Nimi AI worldbuilding lore, optional scene and emblem art, and Nimi PC world archives.
+  zh:
+    display_name: 奇幻地图生成器 · Fantasy Map Generator
+    summary: 程序化生成、编辑并导出奇幻世界地图，支持 Nimi AI 世界观设定生成、可选场景/徽章画作以及 Nimi PC 世界存档。
+surface_tone: auto
+access_mode: guest-preview
+public_slug: fantasy-map-generator
+routing_mode: spa
+app_access:
+  - runtime.consume
+ai_slots:
+  - slot_id: lore
+    capability_contract: text.generate
+    label: AI Worldbuilder & Lore
+    description: Generate rich histories, lore, diplomatic briefs, city descriptions, NPCs, and map-grounded worldbuilding assistance.
+    required: true
+  - slot_id: art
+    capability_contract: image.generate
+    label: Scene & Emblem Artwork
+    description: Optional image generation for scenic cityscapes, heraldic emblems, and regional illustrations grounded in selected map entities.
+    required: false
+remote_access:
+  mode: direct
+storage_policy:
+  kind: nimi-mediated-default
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build
+  test_command: pnpm run test:app
+  targets:
+    desktop-universal:
+      payload_path: dist/renderer
+      runtime_entry: payload/index.html
+      build_command: pnpm run build
+    web:
+      payload_path: dist/web
+      runtime_entry: payload/index.html
+      build_command: pnpm run build:web
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:4404
+  web:
+    command: pnpm run dev:web
+    local_port: 4404
+metadata:
+  icon: assets/icon.png
+  homepage_url: https://github.com/nimiplatform/Fantasy-Map-Generator
+  support_url: https://github.com/nimiplatform/Fantasy-Map-Generator/issues

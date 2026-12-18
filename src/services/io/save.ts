@@ -3,6 +3,7 @@
 import { GraphOverride } from "@/model/graph/graph-override";
 import { mapHistory } from "@/model/map-history";
 import { Notes } from "@/model/story/notes";
+import { saveWorldToNimiPc } from "@/nimi/world-archive";
 import { Layers } from "@/renderers/layers";
 import { restoreOceanVectors } from "@/renderers/ocean-cache";
 import { Services } from "@/services";
@@ -33,6 +34,7 @@ const toMachine = (overwrite = false, viewOnly = false): Promise<void> =>
   save(() => writeToMachine(overwrite, viewOnly));
 const toDropbox = (viewOnly = false): Promise<void> =>
   save(() => writeToDropbox(prepareMapData(viewOnly), mapFileName(viewOnly)));
+const toNimiPc = (viewOnly = false): Promise<void> => save(() => writeToNimiPc(viewOnly));
 
 // a view-only copy never takes the editable file's name
 const mapFileName = (viewOnly: boolean): string => `${getFileName()}${viewOnly ? " view" : ""}.map`;
@@ -249,4 +251,26 @@ async function writeToDropbox(mapData: string, filename: string): Promise<void> 
   toast(t("Map is saved to your Dropbox"), "success");
 }
 
-export const Save = { toStorage, toMachine, toDropbox, prepareMapData, writeToStorage };
+async function writeToNimiPc(viewOnly: boolean): Promise<void> {
+  const mapData = prepareMapData(viewOnly);
+  const mapId = mapHistory.at(-1)?.created ?? Date.now();
+  const live = (items?: { i: number; removed?: boolean }[]) => items?.filter(item => item.i && !item.removed).length ?? 0;
+  const result = await saveWorldToNimiPc({
+    name: options.map.lore.name || "Unnamed World",
+    seed: options.map.seed || "",
+    mapId,
+    version: VERSION,
+    viewOnly,
+    mapData,
+    stats: {
+      states: live(pack.states),
+      burgs: pack.burgs.filter(b => b && typeof b !== "number" && b.i && !b.removed).length,
+      cultures: live(pack.cultures),
+      rivers: pack.rivers?.length ?? 0
+    }
+  });
+  if (result.status === "connection-required") return;
+  toast(t("World “{{name}}” archived to Nimi PC", { name: result.entry.name }), "success");
+}
+
+export const Save = { toStorage, toMachine, toDropbox, toNimiPc, prepareMapData, writeToStorage };

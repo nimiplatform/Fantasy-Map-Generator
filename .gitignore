@@ -4,6 +4,8 @@
 /node_modules
 */node_modules
 /dist
+/dist-web
+/.nimi/local
 /coverage
 /playwright-report
 /blob-report
@@ -25,3 +27,6 @@
 
 # economy tuner: exported maps, bundle, results
 scripts/economy-tuner/.cache/
+
+**/.vite/
+

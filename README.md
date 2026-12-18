@@ -2,6 +2,11 @@
 
 Azgaar's _Fantasy Map Generator_ is a free web application that helps fantasy writers, game masters, and cartographers create and edit fantasy maps.
 
+> **Nimi Platform Adaptation (`nimi` branch)**
+> - **Upstream repository**: https://github.com/Azgaar/Fantasy-Map-Generator (MIT License)
+> - **Upstream baseline commit**: `65c74ff299b54c144b6aa0b4d66ac37285fd8abc` (`v1.162.0`)
+> - **Nimi adaptation**: Preserves 100% of FMG's procedural generation, editors, `.map`/SVG/PNG/JSON exports, and instant `guest-preview` startup while replacing raw API-key text generation with Nimi Runtime (`lore` text streaming + map-grounded Assistant, optional `art` image generation for burgs/states/markers, `<nimi-shell>` + `<nimi-model-pill>`, and `storage.assets`-backed Nimi PC World Archive with guest-draft isolation). See [NIMI_APP.md](NIMI_APP.md) for user guidance.
+
 Link: [azgaar.github.io/Fantasy-Map-Generator](https://azgaar.github.io/Fantasy-Map-Generator).
 
 Refer to the [project wiki](https://github.com/Azgaar/Fantasy-Map-Generator/wiki) for guidance. Development is tracked on the [FMG dev board](https://github.com/users/Azgaar/projects/3). Some details are covered in my old blog [_Fantasy Maps for fun and glory_](https://azgaar.wordpress.com).

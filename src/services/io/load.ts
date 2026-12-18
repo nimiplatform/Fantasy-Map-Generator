@@ -12,6 +12,7 @@ import { HeightmapGenerator } from "@/model/physical/heightmap-generator";
 import { NameBases } from "@/model/society/names/name-bases";
 import { Journeys } from "@/model/story/journeys/journeys-generator";
 import { Styles } from "@/model/styles/styles";
+import { loadWorldFromNimiPc } from "@/nimi/world-archive";
 import { applyVignetteOptions } from "@/renderers/draw-vignette";
 import { zonesFilter } from "@/renderers/draw-zones";
 import { Hatches } from "@/renderers/hatches";
@@ -36,6 +37,7 @@ import { invokeActiveZooming, resetZoom } from "@/ui/map/zoom";
 import { StatusLine } from "@/ui/status-line";
 import { toast } from "@/ui/toasts";
 import { link, parseError } from "@/utils/common-utils";
+import { downloadFile } from "@/utils/file-utils";
 import { sentences, t } from "@/utils/i18n";
 import { log } from "@/utils/logger";
 import { ensureEl } from "@/utils/node-utils";
@@ -53,6 +55,41 @@ async function quickLoad(): Promise<void> {
 async function loadFromBrowser(id: string): Promise<void> {
   const blob = await BrowserSaves.read(id);
   if (blob) loadMapPrompt(blob);
+}
+
+async function loadFromNimiPc(entryId: string): Promise<void> {
+  try {
+    const result = await loadWorldFromNimiPc(entryId);
+    if (result.status === "connection-required") return;
+    if (result.status === "not-found") {
+      toast(t("Archived world was not found on your Nimi PC"), "error");
+      return;
+    }
+    loadMapPrompt(result.blob);
+  } catch (error) {
+    log.error(error);
+    toast(error instanceof Error ? error.message : t("Failed to load archived world from Nimi PC"), "error");
+  }
+}
+
+async function downloadFromNimiPc(entryId: string): Promise<void> {
+  try {
+    const result = await loadWorldFromNimiPc(entryId);
+    if (result.status !== "loaded") return;
+    let file = result.blob;
+    if (result.entry.compressed && typeof DecompressionStream !== "undefined") {
+      try {
+        file = await new Response(result.blob.stream().pipeThrough(new DecompressionStream("gzip"))).blob();
+      } catch {
+        // Keep original blob if decompression fails.
+      }
+    }
+    const stamp = result.entry.savedAt.replace(/[:T]/g, "-").slice(0, 16);
+    downloadFile(file, `${result.entry.name || "world"} ${stamp}.map`);
+  } catch (error) {
+    log.error(error);
+    toast(error instanceof Error ? error.message : t("Failed to download archived world"), "error");
+  }
 }
 
 async function loadFromDropbox(): Promise<void> {
@@ -465,6 +502,8 @@ async function parseLoadedData(data: string[], mapVersion: string | null): Promi
 export const Load = {
   quickLoad,
   loadFromBrowser,
+  loadFromNimiPc,
+  downloadFromNimiPc,
   loadFromDropbox,
   createSharableDropboxLink,
   loadMapFromURL,

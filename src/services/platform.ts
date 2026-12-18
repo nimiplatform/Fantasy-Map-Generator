@@ -1,3 +1,4 @@
+import { isNimiRuntimeBuild } from "@/nimi/runtime";
 import { isElectron, isProduction } from "@/utils/environment";
 import { sentences, t } from "@/utils/i18n";
 import { log } from "@/utils/logger";
@@ -8,7 +9,7 @@ export const savedMessage = (name: string): string =>
     : sentences(t("{{file}} is saved", { file: name }), t("Open “Downloads” screen (CTRL + J) to check"));
 
 export function registerServiceWorker(): void {
-  if (!("serviceWorker" in navigator) || !isProduction() || isElectron()) return;
+  if (!("serviceWorker" in navigator) || !isProduction() || isElectron() || isNimiRuntimeBuild()) return;
 
   const standalone = window.matchMedia("(display-mode: standalone)");
   const cacheOffline = (installed = false): void => {

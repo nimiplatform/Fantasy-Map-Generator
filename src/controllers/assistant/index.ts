@@ -1,3 +1,5 @@
+import { LORE_SLOT_ID } from "@/nimi/lore-client";
+import { isNimiConnectionRequiredError, isNimiRuntimeBuild, onNimiSessionCleared } from "@/nimi/runtime";
 import { Controllers } from "@/controllers";
 import { askServer } from "@/services/assistant/azgaar-server/answerer";
 import {
@@ -67,6 +69,7 @@ let answerStatus = "Thinking";
 let attached: string[] = []; // images pasted for the next question, as data URLs
 
 const tier = (): Tier | null => {
+  if (isNimiRuntimeBuild()) return "nimi";
   if (Connection.isConnected()) return "key";
   if (!isOfficial()) return null;
   return getToken() ? "member" : "guest";
@@ -380,6 +383,7 @@ function renderDialog(): void {
         <a href="${POLICY}" target="_blank" rel="noopener noreferrer">${t("Policy")}</a>
       </span>
       <span id="assistantAccount">
+        <nimi-model-pill id="assistantNimiPill" slot-id="${LORE_SLOT_ID}" hidden></nimi-model-pill>
         <span id="assistantTier"></span>
         <span id="assistantStatus"></span>
         <button type="button" id="assistantSignIn" class="assistantLink" data-action="sign-in">${t("Sign in")}</button>
@@ -454,7 +458,7 @@ async function initialize(): Promise<void> {
   notice = null;
   render();
   void refreshContextChip();
-  if (isOfficial() && now !== "key") void refreshLimits();
+  if (isOfficial() && now !== "key" && now !== "nimi") void refreshLimits();
 }
 
 /** A fresh chat for the tier and map open now; the previous one stays in the list */
@@ -550,6 +554,13 @@ function welcomeHtml(now: Tier | null): string {
           "The free Assistant runs only on the official site. Connect your own AI key or a local model to ask questions here."
         )
       ]
+    : now === "nimi"
+      ? [
+          t(
+            "Hi! Ask about this fantasy world, request map-grounded lore, or let me read and propose edits to your map through Nimi Runtime."
+          ),
+          note ? t("I can work on the note “{{note}}”.", { note }) : ""
+        ]
     : now === "key"
       ? [
           t("Hi! Ask about the Fantasy Map Generator or this map. I can read and propose changes to your map."),
@@ -567,7 +578,7 @@ function welcomeHtml(now: Tier | null): string {
               )
         ];
   const connect =
-    now === "key"
+    now === "key" || now === "nimi"
       ? ""
       : `<div class="assistantActions"><button type="button" class="assistantButton assistantPrimary" data-action="key">🔑 ${t("Connect your AI key")}</button></div>`;
   const text = paragraphs
@@ -640,17 +651,24 @@ function chatRowHtml(entry: Chat): string {
 
 function renderFooter(): void {
   const now = tier();
+  const isNimi = now === "nimi";
   const connection = Connection.get();
+  const pill = findEl("assistantNimiPill");
+  if (pill) pill.hidden = !isNimi;
   el("assistantTier").hidden = now !== "guest" && now !== "member";
   el("assistantTier").textContent = now === "member" ? "Member" : "Guest";
-  el("assistantStatus").textContent =
-    now === "key"
+  el("assistantStatus").textContent = isNimi
+    ? tokens(chat)
+      ? `${si(tokens(chat))} tokens`
+      : ""
+    : now === "key"
       ? `${connection.provider === "local" ? "Local" : "🔑"} ${connection.model} · ${si(tokens(chat))} tokens`
       : now && limits
         ? limitsLabel(limits)
         : "";
   el("assistantSignIn").hidden = now !== "guest";
   el("assistantSignOut").hidden = now !== "member";
+  el("assistantUseKey").hidden = isNimi;
   el("assistantUseKey").textContent = now === "key" ? "Key" : "Use key";
   for (const button of el("assistantAccount").querySelectorAll("button")) button.disabled = busy || !initialized;
 }
@@ -664,7 +682,7 @@ function renderNotice(): void {
   el("assistantNoticeText").innerHTML = notice ? renderMarkdown(notice.text) : "";
   el("assistantRetry").hidden = !notice?.retry;
   el("assistantNoticeSignIn").hidden = !live || now !== "guest";
-  el("assistantNoticeKey").hidden = !live;
+  el("assistantNoticeKey").hidden = !live || now === "nimi";
   el("assistantNoticeKey").textContent = now === "key" ? "Key" : `🔑 ${t("Connect your AI key")}`;
   el("assistantNoticeActions").hidden = !notice?.retry && !live;
   el("assistantLong").hidden = !long;
@@ -699,7 +717,7 @@ function renderContextChip(): void {
 }
 
 async function refreshLimits(): Promise<void> {
-  if (!isOfficial() || tier() === "key") return;
+  if (!isOfficial() || tier() === "key" || tier() === "nimi") return;
   try {
     limits = await getLimits();
   } catch (error) {
@@ -801,7 +819,7 @@ async function rateItem(index: number, rating: "up" | "down"): Promise<void> {
 }
 
 function openKeySheet(): void {
-  if (busy) return;
+  if (busy || isNimiRuntimeBuild()) return;
   showView("key");
   KeySheet.fill();
 }
@@ -825,7 +843,7 @@ async function send(): Promise<void> {
   const images = attached;
   const question = normalizeQuestion(input.value) ?? (images.length && !input.value.trim() ? "" : null);
   if (question === null) return;
-  if (images.length && chat.tier !== "key") return showNotice({ text: IMAGES_NEED_KEY });
+  if (images.length && chat.tier !== "key" && chat.tier !== "nimi") return showNotice({ text: IMAGES_NEED_KEY });
   input.value = "";
   fitInput(input);
   attached = [];
@@ -854,16 +872,24 @@ async function send(): Promise<void> {
   };
   render();
   try {
-    if (active.tier === "key")
+    if (active.tier === "key" || active.tier === "nimi")
       await askProvider(active, question, onItem, request.signal, {
         tools: AssistantMap.tools(active),
         context: () => AssistantMap.context(active),
         onStatus,
-        images
+        images,
+        useNimi: active.tier === "nimi"
       });
     else await askServer(active, question, onItem, request.signal);
   } catch (error) {
-    if (!request.signal.aborted) {
+    if (isNimiConnectionRequiredError(error)) {
+      // Nimi Center drawer handles connection/model guidance; cancel cleanly without redundant error toast.
+      if (active.items.length > from && active.items[from]?.kind === "question") {
+        active.items.splice(from);
+      }
+      input.value = question;
+      fitInput(input);
+    } else if (!request.signal.aborted) {
       const item: TranscriptItem = { kind: "notice", text: errorText(error) };
       append(active, item);
       if (chat === active) showNotice({ text: item.text, item, retry: () => resend(active, question, images, from) });
@@ -912,7 +938,7 @@ function resend(owner: Chat, question: string, images: string[], from: number): 
 const IMAGES_NEED_KEY = t("Images need your own AI key with a vision model: the free Assistant reads text only.");
 
 async function attach(files: File[]): Promise<void> {
-  if (tier() !== "key") return showNotice({ text: IMAGES_NEED_KEY });
+  if (tier() !== "key" && tier() !== "nimi") return showNotice({ text: IMAGES_NEED_KEY });
   const full = () => showNotice({ text: t("Image limit per question: {{max}}", { max: MAX_IMAGES }) });
   if (files.length > MAX_IMAGES - attached.length) full();
   for (const file of files.slice(0, Math.max(MAX_IMAGES - attached.length, 0))) {
@@ -980,5 +1006,9 @@ function normalizeQuestion(raw: string): string | null {
   const question = raw.trim();
   return question && question.length <= MAX_QUESTION_LENGTH ? question : null;
 }
+
+onNimiSessionCleared(() => {
+  stop();
+});
 
 export const Assistant = { open, toggle, ask };

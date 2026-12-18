@@ -245,6 +245,8 @@ function renderDialog(): void {
           class="icon-map-pin"
         ></button>
         ${noteButton("burglLegend", t("Edit free text notes (legend)"))}
+        <button id="burgAiLore" data-tip="${t("Generate AI city lore & hooks (Nimi Runtime)")}" class="icon-robot"></button>
+        <button id="burgAiArt" data-tip="${t("Generate AI scene or emblem art (Nimi Runtime)")}" class="icon-button-screenshot"></button>
         <button id="burgLock" class="icon-lock-open" data-lock-tip></button>
         <button
           id="burgRemove"
@@ -285,6 +287,8 @@ function renderDialog(): void {
   ensureEl("burgEditLabel").addEventListener("click", editBurgLabel);
   ensureEl("burgRelocate").addEventListener("click", toggleRelocateBurg);
   ensureEl("burglLegend").addEventListener("click", editBurgLegend);
+  ensureEl("burgAiLore").addEventListener("click", openBurgAiLore);
+  ensureEl("burgAiArt").addEventListener("click", openBurgAiArt);
   ensureEl("burgLock").addEventListener("click", toggleBurgLockButton);
   ensureEl("burgRemove").addEventListener("click", removeSelectedBurg);
   ensureEl("burgTemperatureGraph").addEventListener("click", showTemperatureGraph);
@@ -747,6 +751,17 @@ function relocateBurgOnClick(this: SVGGElement, event: MouseEvent): void {
 
 function editBurgLegend(): void {
   void Controllers.NotesEditor.open({ type: "burg", id: getSelectedId() });
+}
+
+function openBurgAiLore(): void {
+  void Controllers.AiGenerator.open("", undefined, {
+    targetRef: { type: "burg", id: getSelectedId() },
+    preset: "city-guide"
+  });
+}
+
+function openBurgAiArt(): void {
+  void Controllers.AiArtStudio.open({ type: "burg", id: getSelectedId() }, "scene");
 }
 
 function showTemperatureGraph(): void {

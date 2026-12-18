@@ -1,3 +1,4 @@
+import { completeAssistantTurnWithNimi } from "@/nimi/lore-client";
 import { errorText } from "@/utils/string-utils";
 import type { Chat, TranscriptItem } from "../chats";
 import { get } from "./connection";
@@ -85,6 +86,7 @@ interface ProviderOptions {
   context: () => Promise<string>;
   onStatus?: (status: string) => void;
   images?: string[]; // data URLs the user attached to the question
+  useNimi?: boolean;
 }
 
 export async function askProvider(
@@ -92,7 +94,7 @@ export async function askProvider(
   question: string,
   onItem: (item: TranscriptItem) => void,
   signal: AbortSignal,
-  { tools: mapTools, context, onStatus, images = [] }: ProviderOptions
+  { tools: mapTools, context, onStatus, images = [], useNimi = false }: ProviderOptions
 ): Promise<void> {
   const tools = [...KNOWLEDGE, ...mapTools];
   const definitions = tools.map(tool => tool.definition);
@@ -128,13 +130,16 @@ export async function askProvider(
       else if (mapContext !== sentContext) chat.messages.at(-1)!.content.push({ type: "text", text: mapContext });
       sentContext = mapContext;
       trimToBudget(chat.messages.slice(start));
-      const request = { ...get(), system: SYSTEM_PROMPT, messages: chat.messages, tools: definitions, signal };
+      const runCompletion = () =>
+        useNimi
+          ? completeAssistantTurnWithNimi({ system: SYSTEM_PROMPT, messages: chat.messages, tools: definitions, signal })
+          : complete({ ...get(), system: SYSTEM_PROMPT, messages: chat.messages, tools: definitions, signal });
       // A model without vision rejects images: tell it they are unavailable and ask once more
-      const completion = await complete(request).catch(error => {
+      const completion = await runCompletion().catch(error => {
         const dropped = !signal.aborted && IMAGE_REJECTED.test(errorText(error)) && dropImages(chat.messages);
         if (!dropped) throw error;
         if (dropped === "attached") onItem({ kind: "notice", text: BLIND });
-        return complete(request);
+        return runCompletion();
       });
       if (signal.aborted) throw signal.reason;
       chat.usage.input += completion.usage.input;

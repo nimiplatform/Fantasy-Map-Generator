@@ -216,6 +216,12 @@ const TEMPLATE = /* html */ `
     <button id="openTransformTool" data-tip="${t("Click to transform the map")}">${t("Transform")}</button>
     <button id="openWrapTool" data-tip="${t("Adjust cell shapes with a brush")}">${t("Wrap")}</button>
   </div>
+  <div class="separator">${t("AI Worldbuilding")}</div>
+  <div class="grid">
+    <button id="aiWorldbuilderButton" data-tip="${t("Generate map-grounded histories, lore, diplomatic briefs, and NPCs via Nimi Runtime")}">${t("AI Lore")}</button>
+    <button id="aiArtStudioButton" data-tip="${t("Generate scenic cityscapes, heraldic emblems, or regional plates via Nimi Runtime")}">${t("AI Art")}</button>
+    <button id="assistant" data-tip="${t("Open interactive map-grounded AI Assistant")}">${t("Assistant")}</button>
+  </div>
 `;
 
 ensureEl("toolsContent").innerHTML = TEMPLATE;

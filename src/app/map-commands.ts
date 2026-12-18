@@ -72,6 +72,20 @@ export const MAP_COMMANDS: MapCommand[] = [
       query && isQuestion(query) ? Controllers.Assistant.ask(query) : Controllers.Assistant.open()
   },
   {
+    id: "aiWorldbuilderButton",
+    name: t("AI Worldbuilder & Lore"),
+    link: true,
+    aliases: "ai lore history story npc diplomacy nimi",
+    run: () => Controllers.AiGenerator.open()
+  },
+  {
+    id: "aiArtStudioButton",
+    name: t("AI Scene & Emblem Art"),
+    link: true,
+    aliases: "ai art image cityscape heraldry emblem illustration nimi",
+    run: () => Controllers.AiArtStudio.open()
+  },
+  {
     id: "startTour",
     name: t("Start Interactive Tour"),
     aliases: "help guide tutorial",
@@ -107,6 +121,12 @@ export const MAP_COMMANDS: MapCommand[] = [
     name: t("Save Map to browser storage"),
     aliases: "browser storage",
     run: () => Services.Save.toStorage()
+  },
+  {
+    id: "saveToNimiPc",
+    name: t("Save Map to Nimi PC World Archive"),
+    aliases: "nimi pc archive cloud sync",
+    run: () => Services.Save.toNimiPc()
   },
   { id: "saveToDropbox", name: t("Save Map to Dropbox"), aliases: "cloud", run: () => Services.Save.toDropbox() },
   { id: "loadFromURL", name: t("Load Map from URL"), aliases: "open link", run: () => loadURL() },
