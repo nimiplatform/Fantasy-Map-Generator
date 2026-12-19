@@ -193,6 +193,7 @@ function makeMockScope(overrides?: {
   streamTurn?: ReturnType<typeof vi.fn>;
   scenarioJobs?: Record<string, unknown>;
   artifacts?: Record<string, unknown>;
+  aiConfig?: Record<string, unknown>;
   assets?: ReturnType<typeof createInMemoryAssets>["assets"];
 }): NimiAppScope {
   const controller = new AbortController();
@@ -208,6 +209,7 @@ function makeMockScope(overrides?: {
         scenarioJobs: overrides?.scenarioJobs ?? {},
         artifacts: overrides?.artifacts ?? {}
       },
+      ...(overrides?.aiConfig ? { aiConfig: overrides.aiConfig } : {}),
       storage: {
         assets: overrides?.assets ?? assets
       }
@@ -535,7 +537,10 @@ describe("Nimi optional scene/emblem art (slot: art, image.generate)", () => {
       expect.objectContaining({
         type: "image-generate",
         prompt: "Harbor city of Velguard at dusk",
-        aspectRatio: "16:9",
+        size: "",
+        aspectRatio: "",
+        quality: "",
+        style: "",
         outputFormat: "png"
       }),
       expect.objectContaining({ selection: { slotId: "art" } })
@@ -551,6 +556,286 @@ describe("Nimi optional scene/emblem art (slot: art, image.generate)", () => {
       jobId: "job-art-1",
       artifactId: "art-1"
     });
+  });
+
+  it("negotiates pixel size and folds style into prompt for local Stable Diffusion profiles", async () => {
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const submit = vi.fn(async () => ({
+      job: {
+        jobId: "job-sd-1",
+        scenarioType: "image-generate",
+        status: "completed",
+        progressPercent: 100,
+        progressCurrentStep: 1,
+        progressTotalSteps: 1,
+        reasonCode: "",
+        reasonDetail: "",
+        artifacts: [
+          {
+            artifactRole: "primary",
+            artifactId: "art-sd-1",
+            mimeType: "image/png",
+            bytes: pngBytes,
+            sizeBytes: pngBytes.byteLength,
+            sha256: "sha256:sd",
+            durationMs: 0,
+            width: 1344,
+            height: 768,
+            sampleRateHz: 0,
+            channels: 0
+          }
+        ],
+        traceId: "tr-sd",
+        createdAt: null,
+        updatedAt: null
+      } as NimiLocalAppScenarioJob
+    }));
+
+    const aiConfigGet = vi.fn(async () => ({
+      config: null,
+      revision: "rev-1",
+      effectiveSelections: [
+        {
+          capabilityContract: "image.generate",
+          state: "ready",
+          reasons: [],
+          resource: {
+            oneofKind: "local",
+            local: {
+              loadoutRef: "sdxl-local",
+              label: "Local SDXL",
+              capabilityContract: "image.generate",
+              implementation: { implementationId: "sdcpp", driverId: "stablediffusion", driverDialect: "sdcpp" },
+              implementationSupportedFeatures: [],
+              configuredFeatures: [],
+              state: "ready",
+              reasons: [],
+              capabilityProfile: {
+                wireDialect: "sdcpp",
+                inputRoles: [],
+                silentIgnoreFields: [],
+                detail: {
+                  oneofKind: "image",
+                  image: {
+                    supportedBackgrounds: [],
+                    supportedControlTypes: [],
+                    supportedOutputFormats: ["png"],
+                    supportedSizes: [],
+                    supportedAspectRatios: [],
+                    supportsNegativePrompt: true,
+                    supportsSeed: true,
+                    supportsStrength: false,
+                    supportedScales: []
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }));
+
+    const scope = makeMockScope({
+      aiConfig: { get: aiConfigGet },
+      scenarioJobs: { submit, subscribe: vi.fn(), get: vi.fn(), cancel: vi.fn() },
+      artifacts: { read: vi.fn() }
+    });
+    setRequireRuntimeOverride(async () => ({ ok: true, scope }));
+
+    const wide = await generateMapArtwork({
+      prompt: "Harbor city of Velguard at dusk",
+      aspectRatio: "16:9",
+      style: "antique copperplate engraving",
+      negativePrompt: "modern cars"
+    });
+    expect(wide.ok).toBe(true);
+    expect(aiConfigGet).toHaveBeenCalledWith({ slotId: "art" });
+    expect(submit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: "image-generate",
+        prompt: "Harbor city of Velguard at dusk\nStyle: antique copperplate engraving",
+        negativePrompt: "modern cars",
+        size: "1344x768",
+        aspectRatio: "",
+        quality: "",
+        style: "",
+        outputFormat: "png"
+      }),
+      expect.objectContaining({ selection: { slotId: "art" } })
+    );
+
+    await generateMapArtwork({ prompt: "Royal emblem", aspectRatio: "1:1" });
+    expect(submit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ size: "1024x1024", aspectRatio: "", quality: "", style: "" }),
+      expect.anything()
+    );
+
+    await generateMapArtwork({ prompt: "Regional plate", aspectRatio: "4:3" });
+    expect(submit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ size: "1152x896", aspectRatio: "", quality: "", style: "" }),
+      expect.anything()
+    );
+  });
+
+  it("uses supportedAspectRatios for cloud profiles and closest pixel supportedSizes when aspect ratios are empty", async () => {
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const submit = vi.fn(async () => ({
+      job: {
+        jobId: "job-cloud-1",
+        scenarioType: "image-generate",
+        status: "completed",
+        progressPercent: 100,
+        progressCurrentStep: 1,
+        progressTotalSteps: 1,
+        reasonCode: "",
+        reasonDetail: "",
+        artifacts: [
+          {
+            artifactRole: "primary",
+            artifactId: "art-cloud-1",
+            mimeType: "image/png",
+            bytes: pngBytes,
+            sizeBytes: pngBytes.byteLength,
+            sha256: "sha256:cloud",
+            durationMs: 0,
+            width: 1408,
+            height: 768,
+            sampleRateHz: 0,
+            channels: 0
+          }
+        ],
+        traceId: "tr-cloud",
+        createdAt: null,
+        updatedAt: null
+      } as NimiLocalAppScenarioJob
+    }));
+
+    const aiConfigGet = vi
+      .fn()
+      .mockResolvedValueOnce({
+        config: null,
+        revision: "rev-cloud",
+        effectiveSelections: [
+          {
+            capabilityContract: "image.generate",
+            state: "ready",
+            reasons: [],
+            resource: {
+              oneofKind: "cloud",
+              cloud: {
+                connector: { connectorRef: "c-1", label: "Cloud", provider: "google", state: "ready", reasons: [] },
+                target: {
+                  connectorRef: "c-1",
+                  label: "Cloud Image",
+                  capabilityContract: "image.generate",
+                  target: {
+                    provider: "google",
+                    modelId: "image-model",
+                    wireDialect: "gemini",
+                    targetSource: "catalog"
+                  },
+                  supportedFeatures: [],
+                  state: "ready",
+                  reasons: [],
+                  capabilityProfile: {
+                    wireDialect: "gemini",
+                    inputRoles: [],
+                    silentIgnoreFields: [],
+                    detail: {
+                      oneofKind: "image",
+                      image: {
+                        supportedBackgrounds: [],
+                        supportedControlTypes: [],
+                        supportedOutputFormats: ["png", "jpeg"],
+                        supportedSizes: ["1K", "2K", "4K"],
+                        supportedAspectRatios: ["1:1", "16:9", "4:3", "3:4"],
+                        supportsNegativePrompt: false,
+                        supportsSeed: false,
+                        supportsStrength: false,
+                        supportedScales: []
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      })
+      .mockResolvedValueOnce({
+        config: null,
+        revision: "rev-sized",
+        effectiveSelections: [
+          {
+            capabilityContract: "image.generate",
+            state: "ready",
+            reasons: [],
+            resource: null,
+            capabilityProfile: {
+              wireDialect: "openai",
+              inputRoles: [],
+              silentIgnoreFields: [],
+              detail: {
+                oneofKind: "image",
+                image: {
+                  supportedBackgrounds: [],
+                  supportedControlTypes: [],
+                  supportedOutputFormats: ["png"],
+                  supportedSizes: ["1024x1024", "1536x1024", "1024x1536"],
+                  supportedAspectRatios: [],
+                  supportsNegativePrompt: true,
+                  supportsSeed: false,
+                  supportsStrength: false,
+                  supportedScales: []
+                }
+              }
+            }
+          }
+        ]
+      });
+
+    const scope = makeMockScope({
+      aiConfig: { get: aiConfigGet },
+      scenarioJobs: { submit, subscribe: vi.fn(), get: vi.fn(), cancel: vi.fn() },
+      artifacts: { read: vi.fn() }
+    });
+    setRequireRuntimeOverride(async () => ({ ok: true, scope }));
+
+    await generateMapArtwork({
+      prompt: "Sunlit mountain pass",
+      aspectRatio: "16:9",
+      style: "painterly",
+      negativePrompt: "watermark"
+    });
+    expect(submit).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        prompt: "Sunlit mountain pass\nStyle: painterly",
+        negativePrompt: "",
+        size: "",
+        aspectRatio: "16:9",
+        quality: "",
+        style: "",
+        outputFormat: "png"
+      }),
+      expect.objectContaining({ selection: { slotId: "art" } })
+    );
+
+    await generateMapArtwork({
+      prompt: "Sunlit mountain pass",
+      aspectRatio: "16:9"
+    });
+    expect(submit).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        size: "1536x1024",
+        aspectRatio: "",
+        quality: "",
+        style: "",
+        outputFormat: "png"
+      }),
+      expect.objectContaining({ selection: { slotId: "art" } })
+    );
   });
 
   it("cancels running artwork job via scenarioJobs.cancel when aborted", async () => {
