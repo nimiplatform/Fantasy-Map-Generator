@@ -19,6 +19,7 @@ import {
   isNimiSlotConfigured,
   isNimiSlotReady,
   NIMI_CONNECTION_REQUIRED_REASON_CODE,
+  onNimiSessionCleared,
   resetNimiLifecycleForTests,
   setRequireRuntimeOverride
 } from "./runtime";
@@ -131,9 +132,9 @@ function createInMemoryAssets() {
         const existing = store.get(input.relativePath);
         if (input.expectedSha256 !== undefined) {
           if (!existing || existing.record.sha256 !== input.expectedSha256) {
-            throw Object.assign(new Error("Precondition failed: sha256 mismatch"), {
-              status: 412,
-              reasonCode: "APP_STORAGE_PRECONDITION_FAILED"
+            throw Object.assign(new Error("Content conflict: sha256 mismatch"), {
+              status: 409,
+              reasonCode: "APP_STORAGE_CONTENT_CONFLICT"
             });
           }
         } else if (input.overwrite === false && existing) {
@@ -1025,6 +1026,179 @@ describe("Nimi PC World Archive (storage.assets) & account isolation", () => {
     expect(getNimiSessionState().viewKey).toBeNull();
   });
 
+  it("clears private archive cache on cross-account viewKey switch via scope-change and state-change", async () => {
+    const { assets: assetsA } = createInMemoryAssets();
+    const scopeA = makeMockScope({ viewKey: "acct-alpha", assets: assetsA });
+    const shell = makeMockShell(scopeA);
+    attachNimiShell(shell);
+    setRequireRuntimeOverride(async () => ({ ok: true, scope: scopeA }));
+
+    await saveWorldToNimiPc({
+      name: "Alpha Realm",
+      seed: "101",
+      mapId: 7001,
+      version: "1.162.0",
+      viewOnly: false,
+      mapData: "1.162.0|license|2026-12-18|101|800|600|7001\r\nalpha"
+    });
+    expect(getCachedArchivedWorlds()).toHaveLength(1);
+
+    const { assets: assetsB } = createInMemoryAssets();
+    const scopeB = makeMockScope({ viewKey: "acct-beta", assets: assetsB });
+    shell.dispatchEvent(
+      new CustomEvent("nimi:scope-change", {
+        detail: { scope: scopeB, viewKey: "acct-beta", retained: false, reason: "connected" }
+      })
+    );
+    expect(getCachedArchivedWorlds()).toHaveLength(0);
+    expect(getNimiSessionState().connected).toBe(true);
+    expect(getNimiSessionState().viewKey).toBe("acct-beta");
+
+    setRequireRuntimeOverride(async () => ({ ok: true, scope: scopeB }));
+    await saveWorldToNimiPc({
+      name: "Beta Realm",
+      seed: "202",
+      mapId: 7002,
+      version: "1.162.0",
+      viewOnly: false,
+      mapData: "1.162.0|license|2026-12-18|202|800|600|7002\r\nbeta"
+    });
+    expect(getCachedArchivedWorlds()).toHaveLength(1);
+
+    // Cross-account viewKey switch announced via nimi:state-change also clears private cache
+    shell.dispatchEvent(
+      new CustomEvent("nimi:state-change", {
+        detail: {
+          snapshot: {
+            identity: {
+              status: "signed-in",
+              user: { displayName: "Gamma", handle: "gamma" },
+              viewKey: "acct-gamma",
+              signal: new AbortController().signal
+            },
+            runtime: { status: "disconnected" },
+            busy: "none",
+            issue: null,
+            pendingRevocation: false,
+            webView: null
+          }
+        }
+      })
+    );
+    expect(getCachedArchivedWorlds()).toHaveLength(0);
+    expect(getNimiSessionState().viewKey).toBe("acct-gamma");
+  });
+
+  it("latches revocation once, clears revokedLatch on explicit signed-out, and fires again on future revocation", async () => {
+    const clearReasons: string[] = [];
+    const unsubscribe = onNimiSessionCleared(reason => clearReasons.push(reason));
+    try {
+      const { assets } = createInMemoryAssets();
+      const scopeA = makeMockScope({ viewKey: "acct-rev-1", assets });
+      const shell = makeMockShell(scopeA);
+      attachNimiShell(shell);
+
+      // First revocation via state-change pendingRevocation
+      shell.dispatchEvent(
+        new CustomEvent("nimi:state-change", {
+          detail: {
+            snapshot: {
+              identity: { status: "signed-out" },
+              runtime: { status: "disconnected" },
+              busy: "none",
+              issue: null,
+              pendingRevocation: true,
+              webView: null
+            }
+          }
+        })
+      );
+      // Duplicate pendingRevocation state-change does not re-trigger clear
+      shell.dispatchEvent(
+        new CustomEvent("nimi:state-change", {
+          detail: {
+            snapshot: {
+              identity: { status: "signed-out" },
+              runtime: { status: "disconnected" },
+              busy: "none",
+              issue: null,
+              pendingRevocation: true,
+              webView: null
+            }
+          }
+        })
+      );
+      expect(clearReasons).toHaveLength(1);
+
+      // Explicit signed-out resets revokedLatch
+      shell.dispatchEvent(
+        new CustomEvent("nimi:state-change", {
+          detail: {
+            snapshot: {
+              identity: { status: "signed-out" },
+              runtime: { status: "disconnected", reason: "signed-out" },
+              busy: "none",
+              issue: null,
+              pendingRevocation: false,
+              webView: null
+            }
+          }
+        })
+      );
+
+      // Re-connect and revoke again -> must trigger clear again
+      const scopeB = makeMockScope({ viewKey: "acct-rev-2", assets });
+      shell.dispatchEvent(
+        new CustomEvent("nimi:scope-change", {
+          detail: { scope: scopeB, viewKey: "acct-rev-2", retained: false, reason: "connected" }
+        })
+      );
+      shell.dispatchEvent(
+        new CustomEvent("nimi:state-change", {
+          detail: {
+            snapshot: {
+              identity: { status: "signed-out" },
+              runtime: { status: "disconnected" },
+              busy: "none",
+              issue: null,
+              pendingRevocation: true,
+              webView: null
+            }
+          }
+        })
+      );
+      expect(clearReasons).toHaveLength(2);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("respects retained flag on nimi:disconnected", async () => {
+    const { assets } = createInMemoryAssets();
+    const scope = makeMockScope({ viewKey: "acct-disc", assets });
+    const shell = makeMockShell(scope);
+    attachNimiShell(shell);
+    setRequireRuntimeOverride(async () => ({ ok: true, scope }));
+
+    await saveWorldToNimiPc({
+      name: "Disconnect Realm",
+      seed: "88",
+      mapId: 7003,
+      version: "1.162.0",
+      viewOnly: false,
+      mapData: "1.162.0|license|2026-12-18|88|800|600|7003\r\ndisc"
+    });
+    expect(getCachedArchivedWorlds()).toHaveLength(1);
+
+    shell.dispatchEvent(new CustomEvent("nimi:disconnected", { detail: { manual: false, retained: true } }));
+    expect(getCachedArchivedWorlds()).toHaveLength(1);
+    expect(getNimiSessionState().viewKey).toBe("acct-disc");
+
+    shell.dispatchEvent(new CustomEvent("nimi:disconnected", { detail: { manual: true, retained: false } }));
+    expect(getCachedArchivedWorlds()).toHaveLength(0);
+    expect(getNimiSessionState().viewKey).toBeNull();
+  });
+
   it("handles SDK isNimiStorageNotFoundError and retries once on precondition conflict", async () => {
     const { assets, store } = createInMemoryAssets();
     // Simulate carrier-neutral APP_STORAGE_ENTRY_NOT_FOUND when archive index does not yet exist
@@ -1039,7 +1213,7 @@ describe("Nimi PC World Archive (storage.assets) & account isolation", () => {
     const listed = await listArchivedWorldsPassive();
     expect(listed).toEqual({ connected: true, viewKey: "acct-sdk-err", entries: [] });
 
-    // Save once, then inject a single APP_STORAGE_PRECONDITION_FAILED on index write to verify retry
+    // Save once, then inject a single APP_STORAGE_CONTENT_CONFLICT on index write to verify retry
     const first = await saveWorldToNimiPc({
       name: "First World",
       seed: "1",
@@ -1055,7 +1229,7 @@ describe("Nimi PC World Archive (storage.assets) & account isolation", () => {
     assets.write.mockImplementation(async input => {
       if (input.relativePath === ARCHIVE_INDEX_PATH && !injectedConflict) {
         injectedConflict = true;
-        throw Object.assign(new Error("precondition failed"), { reasonCode: "APP_STORAGE_PRECONDITION_FAILED" });
+        throw Object.assign(new Error("content conflict"), { reasonCode: "APP_STORAGE_CONTENT_CONFLICT" });
       }
       return origWrite(input);
     });

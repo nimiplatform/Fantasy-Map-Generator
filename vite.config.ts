@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { nimiAppVitePlugin } from "@nimiplatform/app-tools/vite";
@@ -93,9 +93,40 @@ const preloadApp = (): Plugin => {
   };
 };
 
+const WEB_EXCLUDED_PUBLIC_FILES = new Set(["dropbox.html", "sw.js", "manifest.webmanifest"]);
+
+/**
+ * Emits static public/ assets (heightmaps, images, styles) during generateBundle so they are
+ * written atomically before nimiAppVitePlugin's writeBundle packs the Hosted Web release archive,
+ * while excluding upstream PWA/Dropbox root files (e.g. dropbox.html) that violate spa routing.
+ */
+const emitWebPublicAssets = (publicDir: string): Plugin => ({
+  name: "emit-web-public-assets",
+  generateBundle() {
+    if (!existsSync(publicDir)) return;
+    const walk = (dir: string, prefix: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full, rel);
+        } else if (entry.isFile() && !WEB_EXCLUDED_PUBLIC_FILES.has(rel)) {
+          this.emitFile({
+            type: "asset",
+            fileName: rel,
+            source: readFileSync(full)
+          });
+        }
+      }
+    };
+    walk(publicDir, "");
+  }
+});
+
 export default ({ mode }: { mode: string }) => {
   const isWebCarrier = mode === "web" || mode === "web-release" || process.env.NIMI_APP_CARRIER === "web";
   const outDir = resolve(repoRoot, isWebCarrier ? "dist/web" : "dist/renderer");
+  const publicDirPath = resolve(repoRoot, "public");
 
   return {
     root: "./src",
@@ -105,6 +136,7 @@ export default ({ mode }: { mode: string }) => {
         root: repoRoot,
         ...(isWebCarrier ? { env: { NIMI_APP_CARRIER: "web" } } : {})
       }),
+      ...(isWebCarrier ? [emitWebPublicAssets(publicDirPath)] : []),
       slimEnglish,
       preloadApp(),
       latestUpdate,
@@ -116,6 +148,7 @@ export default ({ mode }: { mode: string }) => {
     build: {
       outDir,
       assetsDir: "./",
+      copyPublicDir: !isWebCarrier,
       emptyOutDir: true,
       rollupOptions: {
         output: {

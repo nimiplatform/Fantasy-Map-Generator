@@ -59,7 +59,7 @@
     "@types/three": "^0.186.0",
     "@vitest/browser": "^5.0.5",
     "@vitest/browser-playwright": "^5.0.5",
-    "electron": "^43.8.12",
+    "electron": "^43.10.1",
     "electron-builder": "^26.15.3",
     "electron-updater": "^6.8.9",
     "jsdom": "^29.1.1",
@@ -69,7 +69,7 @@
     "typescript": "^5.9.3",
     "vite": "^8.4.2",
     "vitest": "^5.0.5",
-    "@nimiplatform/app-tools": "^0.17.0",
+    "@nimiplatform/app-tools": "^0.18.0",
     "@nimiplatform/nimi-coding": "^0.7.1"
   },
   "dependencies": {
@@ -86,8 +86,8 @@
     "three": "^0.186.1",
     "three-subdivide": "^1.1.5",
     "zod": "^4.6.7",
-    "@nimiplatform/sdk": "^0.26.0",
-    "@nimiplatform/app-shell": "^0.26.0"
+    "@nimiplatform/sdk": "^0.27.0",
+    "@nimiplatform/app-shell": "^0.27.0"
   },
   "engines": {
     "node": ">=24.0.0"

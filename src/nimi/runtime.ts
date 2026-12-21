@@ -46,6 +46,7 @@ let initialized = false;
 let attachedShell: NimiShellElement | null = null;
 let activeScope: NimiAppScope | null = null;
 let activeViewKey: string | null = null;
+let revokedLatch = false;
 
 let sessionState: NimiSessionState = {
   nimiMode: false,
@@ -214,9 +215,9 @@ function isExplicitScopeClear(detail: {
   readonly reason?: NimiScopeChangeReason | string;
 }): boolean {
   if (detail.reason === "signed-out" || detail.reason === "revoked") return true;
-  if (detail.reason === "manual-disconnect") return detail.retained !== true;
+  if (detail.retained === false) return true;
   if (detail.reason === "transient-disconnect") return false;
-  return detail.retained === false;
+  return detail.reason === "manual-disconnect" && detail.retained !== true;
 }
 
 function resolveAccountLabel(snapshot: NimiAppSessionSnapshot | undefined): string | null {
@@ -267,15 +268,25 @@ export function attachNimiShell(shell: NimiShellElement): void {
     const prevViewKey = activeViewKey;
     if (!nextScope || nextScope.signal.aborted) {
       activeScope = null;
+      if (detail.reason === "signed-out") {
+        revokedLatch = false;
+      }
       if (isExplicitScopeClear(detail)) {
+        const alreadyRevoked =
+          detail.reason === "revoked" && revokedLatch && prevViewKey === null && !sessionState.connected;
+        if (detail.reason === "revoked") {
+          revokedLatch = true;
+        }
         activeViewKey = null;
-        notifyCleared(
-          detail.reason === "revoked"
-            ? "Nimi session revoked"
-            : detail.reason === "signed-out"
-              ? "Nimi session signed out"
-              : "Nimi session disconnected"
-        );
+        if (!alreadyRevoked) {
+          notifyCleared(
+            detail.reason === "revoked"
+              ? "Nimi session revoked"
+              : detail.reason === "signed-out"
+                ? "Nimi session signed out"
+                : "Nimi session disconnected"
+          );
+        }
         emitState({
           nimiMode: isNimiRuntimeBuild(),
           connected: false,
@@ -285,6 +296,9 @@ export function attachNimiShell(shell: NimiShellElement): void {
         });
       } else {
         if (detail.viewKey !== undefined && detail.viewKey !== null) {
+          if (prevViewKey !== null && prevViewKey !== detail.viewKey) {
+            notifyCleared("Nimi account switched");
+          }
           activeViewKey = detail.viewKey;
         }
         abortAllActiveNimiOperations("Nimi PC temporarily disconnected");
@@ -298,6 +312,7 @@ export function attachNimiShell(shell: NimiShellElement): void {
       }
       return;
     }
+    revokedLatch = false;
     if (prevViewKey !== null && prevViewKey !== nextScope.viewKey) {
       notifyCleared("Nimi account switched");
     }
@@ -313,9 +328,13 @@ export function attachNimiShell(shell: NimiShellElement): void {
   });
 
   shell.addEventListener("nimi:revoked", () => {
+    const shouldNotify = !revokedLatch || activeViewKey !== null || sessionState.connected || activeOperations.size > 0;
+    revokedLatch = true;
     activeScope = null;
     activeViewKey = null;
-    notifyCleared("Nimi session revoked");
+    if (shouldNotify) {
+      notifyCleared("Nimi session revoked");
+    }
     emitState({
       nimiMode: isNimiRuntimeBuild(),
       connected: false,
@@ -327,25 +346,72 @@ export function attachNimiShell(shell: NimiShellElement): void {
 
   shell.addEventListener("nimi:state-change", event => {
     const snapshot = event.detail.snapshot;
-    if (snapshot.pendingRevocation || (snapshot.identity.status === "signed-out" && activeViewKey !== null)) {
-      activeScope = null;
-      activeViewKey = null;
-      notifyCleared("Nimi session signed out or revoked");
-      emitState({
-        nimiMode: isNimiRuntimeBuild(),
-        connected: false,
-        viewKey: null,
-        accountLabel: null,
-        slotModels: readSlotModels(shell)
-      });
+    if (snapshot.pendingRevocation) {
+      if (!revokedLatch) {
+        revokedLatch = true;
+        activeScope = null;
+        activeViewKey = null;
+        notifyCleared("Nimi session revoked");
+        emitState({
+          nimiMode: isNimiRuntimeBuild(),
+          connected: false,
+          viewKey: null,
+          accountLabel: null,
+          slotModels: readSlotModels(shell)
+        });
+      }
+      return;
+    }
+    if (snapshot.identity.status === "signed-out") {
+      revokedLatch = false;
+      if (activeViewKey !== null || activeScope !== null || sessionState.connected) {
+        activeScope = null;
+        activeViewKey = null;
+        notifyCleared("Nimi session signed out");
+        emitState({
+          nimiMode: isNimiRuntimeBuild(),
+          connected: false,
+          viewKey: null,
+          accountLabel: null,
+          slotModels: readSlotModels(shell)
+        });
+      }
+      return;
+    }
+    if (snapshot.identity.status === "signed-in") {
+      if (snapshot.runtime.status === "connected") {
+        revokedLatch = false;
+      }
+      const nextIdentityViewKey = snapshot.identity.viewKey;
+      if (nextIdentityViewKey && activeViewKey !== null && activeViewKey !== nextIdentityViewKey) {
+        const nextConnectedScope =
+          snapshot.runtime.status === "connected" && !snapshot.runtime.scope.signal.aborted
+            ? snapshot.runtime.scope
+            : null;
+        activeScope = nextConnectedScope;
+        activeViewKey = nextIdentityViewKey;
+        notifyCleared("Nimi account switched");
+        emitState({
+          nimiMode: isNimiRuntimeBuild(),
+          connected: Boolean(nextConnectedScope),
+          viewKey: nextIdentityViewKey,
+          accountLabel: resolveAccountLabel(snapshot),
+          slotModels: readSlotModels(shell)
+        });
+      }
     }
   });
 
   shell.addEventListener("nimi:disconnected", event => {
     activeScope = null;
-    if (event.detail.manual && !event.detail.retained) {
+    if (!event.detail.retained) {
+      const hadPrivate = activeViewKey !== null || sessionState.connected;
       activeViewKey = null;
-      notifyCleared("Nimi PC disconnected");
+      if (hadPrivate) {
+        notifyCleared("Nimi PC disconnected");
+      } else {
+        abortAllActiveNimiOperations("Nimi PC disconnected");
+      }
     } else {
       abortAllActiveNimiOperations("Nimi PC disconnected");
     }
@@ -353,7 +419,7 @@ export function attachNimiShell(shell: NimiShellElement): void {
       nimiMode: isNimiRuntimeBuild(),
       connected: false,
       viewKey: activeViewKey,
-      accountLabel: null,
+      accountLabel: event.detail.retained ? resolveAccountLabel(shell.snapshot) : null,
       slotModels: readSlotModels(shell)
     });
   });
@@ -390,6 +456,7 @@ export function resetNimiLifecycleForTests(): void {
   attachedShell = null;
   activeScope = null;
   activeViewKey = null;
+  revokedLatch = false;
   customRequireRuntime = null;
   sessionListeners.clear();
   sessionState = {
