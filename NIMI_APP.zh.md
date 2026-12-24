@@ -32,5 +32,5 @@
 ## 帮助与源码
 
 - Nimi 适配仓库：https://github.com/nimiplatform/Fantasy-Map-Generator
-- 问题反馈与支持：https://github.com/nimiplatform/Fantasy-Map-Generator/issues
+- 问题反馈与支持：[Nimi Issues](https://github.com/nimiplatform/nimi/issues)
 - 上游项目（MIT）：https://github.com/Azgaar/Fantasy-Map-Generator
