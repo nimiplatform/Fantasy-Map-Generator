@@ -22,16 +22,7 @@ export type FieldMeta<Control extends string = StandardControl> = {
 
 /** The controls the style editor registers over the standard ones (src/controllers/style/controls.ts) */
 export type StyleControl =
-  | StandardControl
-  | "filter"
-  | "font"
-  | "blur"
-  | "dash"
-  | "transform"
-  | "labelStyle"
-  | "scheme"
-  | "texture"
-  | "icon";
+  StandardControl | "filter" | "font" | "blur" | "dash" | "transform" | "labelStyle" | "scheme" | "texture" | "icon";
 
 /** What the style editor runs after a value changes; set on a field or on a whole node, the nearest wins.
  * Unset: an attr is written to its element, an option redraws the layer (src/controllers/style/effects.ts) */

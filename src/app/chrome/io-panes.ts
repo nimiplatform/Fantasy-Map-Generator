@@ -422,7 +422,10 @@ function renderNimiArchiveRows(entries: readonly ArchivedWorldEntry[]): string {
     const date = savedAt
       ? new Date(savedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
       : "";
-    const mb = sizeBytes >= 1024 * 1024 ? `${rn(sizeBytes / 1024 / 1024, 2)} MB` : `${Math.max(1, Math.round(sizeBytes / 1024))} KB`;
+    const mb =
+      sizeBytes >= 1024 * 1024
+        ? `${rn(sizeBytes / 1024 / 1024, 2)} MB`
+        : `${Math.max(1, Math.round(sizeBytes / 1024))} KB`;
     return /* html */ `<div data-id="${escapeHtml(id)}" data-action="loadNimiArchive" data-tip="${t("Load from Nimi PC")}" class="browserSave">
       <span class="browserSaveKind quick">Nimi PC</span>
       <span class="browserSaveName">${escapeHtml(name) || `<i>${t("Unnamed")}</i>`}${seed ? ` <small style="opacity:0.65">#${escapeHtml(seed)}</small>` : ""}</span>
@@ -432,7 +435,10 @@ function renderNimiArchiveRows(entries: readonly ArchivedWorldEntry[]): string {
       <span data-action="removeNimiArchive" data-tip="${t("Remove from Nimi PC")}" class="icon-trash-empty pointer"></span>
     </div>`;
   });
-  return rows.join("") || /* html */ `<i>${t("No worlds archived on your Nimi PC yet. Use Save → Nimi PC to archive this world.")}</i>`;
+  return (
+    rows.join("") ||
+    /* html */ `<i>${t("No worlds archived on your Nimi PC yet. Use Save → Nimi PC to archive this world.")}</i>`
+  );
 }
 
 async function renderNimiArchive(): Promise<void> {

@@ -141,7 +141,11 @@ function renderDialog(): void {
   );
   ensureEl("stateEditorAiLore").addEventListener(
     "click",
-    () => void Controllers.AiGenerator.open("", undefined, { targetRef: { type: "state", id: stateId }, preset: "entity-lore" })
+    () =>
+      void Controllers.AiGenerator.open("", undefined, {
+        targetRef: { type: "state", id: stateId },
+        preset: "entity-lore"
+      })
   );
   ensureEl("stateEditorAiArt").addEventListener(
     "click",

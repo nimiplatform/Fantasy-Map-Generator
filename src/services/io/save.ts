@@ -254,7 +254,8 @@ async function writeToDropbox(mapData: string, filename: string): Promise<void> 
 async function writeToNimiPc(viewOnly: boolean): Promise<void> {
   const mapData = prepareMapData(viewOnly);
   const mapId = mapHistory.at(-1)?.created ?? Date.now();
-  const live = (items?: { i: number; removed?: boolean }[]) => items?.filter(item => item.i && !item.removed).length ?? 0;
+  const live = (items?: { i: number; removed?: boolean }[]) =>
+    items?.filter(item => item.i && !item.removed).length ?? 0;
   const result = await saveWorldToNimiPc({
     name: options.map.lore.name || "Unnamed World",
     seed: options.map.seed || "",

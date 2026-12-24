@@ -132,7 +132,12 @@ export async function askProvider(
       trimToBudget(chat.messages.slice(start));
       const runCompletion = () =>
         useNimi
-          ? completeAssistantTurnWithNimi({ system: SYSTEM_PROMPT, messages: chat.messages, tools: definitions, signal })
+          ? completeAssistantTurnWithNimi({
+              system: SYSTEM_PROMPT,
+              messages: chat.messages,
+              tools: definitions,
+              signal
+            })
           : complete({ ...get(), system: SYSTEM_PROMPT, messages: chat.messages, tools: definitions, signal });
       // A model without vision rejects images: tell it they are unavailable and ask once more
       const completion = await runCompletion().catch(error => {

@@ -3,8 +3,8 @@
 import { Controllers } from "@/controllers";
 import { Options } from "@/model/options/options-model";
 import { Pins } from "@/model/options/pins";
-import { Layers } from "@/renderers/layers";
 import { isNimiRuntimeBuild } from "@/nimi/runtime";
+import { Layers } from "@/renderers/layers";
 import { Services } from "@/services";
 import { ARROW_TIP_KEY } from "@/services/versioning";
 import { Dialog } from "@/ui/dialog/dialog";

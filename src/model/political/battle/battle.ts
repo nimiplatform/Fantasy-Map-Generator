@@ -197,16 +197,7 @@ export interface BattalionStats {
 
 /** Pointed at a spot, a foe or a friend: move, attack, pursue a broken foe, protect; or given on the battalion's own spot */
 export type TaskKind =
-  | "move"
-  | "attack"
-  | "pursue"
-  | "protect"
-  | "hold"
-  | "defend"
-  | "skirmish"
-  | "fortify"
-  | "retreat"
-  | "surrender";
+  "move" | "attack" | "pursue" | "protect" | "hold" | "defend" | "skirmish" | "fortify" | "retreat" | "surrender";
 
 const POINTED_TASKS: TaskKind[] = ["move", "attack", "pursue", "protect"];
 const REHEARSED: Intervention["kind"][] = ["dig", "tactic", "order", "morale"]; // set before the start, and kept in the generals' minds
